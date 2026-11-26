@@ -38,6 +38,22 @@ async function fixture() {
 }
 
 describe("new songs with delayed Holodex song metadata", () => {
+  it.each([false, true])("keeps Noel's MV when the two kana spellings arrive in separate refreshes (audio first: %s)", async audioFirst => {
+    const { db } = await fixture();
+    const mvId = "mXZ0xmZ1f74", audioId = "-84iwDaYsv4", channelId = "UCdyqAaZDKHXg4Ahi7VENThQ";
+    for (const id of audioFirst ? [audioId, mvId, audioId] : [mvId, audioId, mvId]) {
+      const isAudio = id === audioId;
+      db.importHolodexMusicArtifacts({
+        rows: [{ youtubeVideoId: id, youtubeUrl: `https://youtu.be/${id}`, title: isAudio ? "ヒカリノ海ヘ" : "【original】ヒカリノ海へ【白銀ノエル/ホロライブ】",
+          status: "past", topicId: "Original_Song", channelId, channelName: "Noel Ch. 白銀ノエル", publishedAt: "2026-11-24T12:00:07Z" }],
+        detailCache: { [id]: normalizeVideoDetail(id, { channelId, providedToYoutube: isAudio,
+          originalChannelId: isAudio ? "UChcyAwXM80VTBCy6sknzZuQ" : "", duration: isAudio ? 286 : 287, songNames: isAudio ? ["ヒカリノ海ヘ"] : [] }) },
+        duplicateRemovals: []
+      }, "live");
+    }
+    expect(db.listHololiveMusicRows({ youtubeVideoIds: [audioId, mvId] }).map(r => r.youtubeVideoId)).toEqual([mvId]);
+  });
+
   it.each(["together", "audio-first", "mv-first"])("keeps the official MV across refresh order: %s", async order => {
     const { db } = await fixture();
     const input = bundle();

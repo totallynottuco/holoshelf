@@ -298,13 +298,19 @@ function buildDuplicateSongKeys(songName: string): string[] {
   ];
 }
 
+// Compare the two Japanese syllabaries only for recording matches. Stored song
+// identities and display titles also serve personal markers and must stay stable.
+export function topicRecordingTitleKey(key: string): string {
+  return key.replace(/[ぁ-ゖゝゞ]/gu, kana => String.fromCharCode(kana.charCodeAt(0) + 0x60));
+}
+
 function buildDuplicateSongKeysForRow(row: HolodexCatalogRow, detail: HolodexVideoDetail | undefined): string[] {
   if (detail?.songNames[0]?.trim()) {
-    return buildDuplicateSongKeys(detail.songNames[0]);
+    return [...new Set(buildDuplicateSongKeys(detail.songNames[0]).map(topicRecordingTitleKey))];
   }
 
   const titleCore = buildDuplicateTitleCore(row.title, { channelName: row.channelName });
-  return titleCore && isUsefulDuplicateSongKey(titleCore) ? [titleCore] : [];
+  return titleCore && isUsefulDuplicateSongKey(titleCore) ? [topicRecordingTitleKey(titleCore)] : [];
 }
 
 function titleMarkerScore(title: string): number {
@@ -425,7 +431,7 @@ export function buildDuplicateCandidateGroups(
       continue;
     }
 
-    const key = JSON.stringify([topicKey, ownerKey, titleCore]);
+    const key = JSON.stringify([topicKey, ownerKey, topicRecordingTitleKey(titleCore)]);
     rowsByGroup.set(key, [...(rowsByGroup.get(key) ?? []), row]);
   }
 
@@ -687,25 +693,14 @@ function buildCrossOwnerTopicDuplicateGroups(
       return [];
     }
 
-    const duplicateRowsById = new Map<string, HolodexCatalogRow>();
-    for (const topicRow of topicRows) {
+    return topicRows.flatMap(topicRow => {
       const matchingNonTopicRows = nonTopicRows.filter(
         (nonTopicRow) =>
           hasSimilarDuplicateDuration(topicRow, nonTopicRow, detailsById, recordsById) &&
           hasDuplicateParticipantOverlap(detailsById[topicRow.youtubeVideoId], detailsById[nonTopicRow.youtubeVideoId])
       );
-      if (matchingNonTopicRows.length === 0) {
-        continue;
-      }
-
-      duplicateRowsById.set(topicRow.youtubeVideoId, topicRow);
-      for (const nonTopicRow of matchingNonTopicRows) {
-        duplicateRowsById.set(nonTopicRow.youtubeVideoId, nonTopicRow);
-      }
-    }
-
-    const duplicateRows = [...duplicateRowsById.values()];
-    return duplicateRows.length > 1 ? [duplicateRows] : [];
+      return matchingNonTopicRows.length ? [[topicRow, ...matchingNonTopicRows]] : [];
+    });
   });
 }
 

@@ -102,6 +102,31 @@ function detail(input: Partial<HolodexVideoDetail> & Pick<HolodexVideoDetail, "y
 }
 
 describe("Holodex cleanup rules", () => {
+  it("matches a distributor's kana spelling to the same artist's complete upload in either import order", () => {
+    const mv = row({ youtubeVideoId: "mXZ0xmZ1f74", title: "【original】ヒカリノ海へ【白銀ノエル/ホロライブ】" });
+    const audio = row({ youtubeVideoId: "-84iwDaYsv4", title: "ヒカリノ海ヘ" });
+    const other = row({ youtubeVideoId: "otherArtist", title: mv.title });
+    const details = {
+      [mv.youtubeVideoId]: detail({ youtubeVideoId: mv.youtubeVideoId, channelId: "noel", duration: 287 }),
+      [audio.youtubeVideoId]: detail({ youtubeVideoId: audio.youtubeVideoId, channelId: "noel", originalChannelId: "noel-topic",
+        providedToYoutube: true, duration: 286, songNames: [audio.title] }),
+      [other.youtubeVideoId]: detail({ youtubeVideoId: other.youtubeVideoId, channelId: "other", duration: 288 })
+    };
+    for (const inputs of [[mv, audio, other], [other, audio, mv]]) {
+      expect(cleanupCatalogRows(inputs, {}, details).duplicateRemovals.map(r => [r.removedYoutubeVideoId, r.keptYoutubeVideoId]))
+        .toEqual([[audio.youtubeVideoId, mv.youtubeVideoId]]);
+    }
+    expect(cleanupCatalogRows([audio, other], {}, details).duplicateRemovals).toEqual([]);
+    expect(cleanupCatalogRows([audio, mv], {}, { ...details, [mv.youtubeVideoId]: { ...details[mv.youtubeVideoId], duration: 100 } }).duplicateRemovals).toEqual([]);
+    const otherAudio = row({ youtubeVideoId: "otherMirror", title: audio.title });
+    const bothArtists = cleanupCatalogRows([otherAudio, other, audio, mv], {}, {
+      ...details, [otherAudio.youtubeVideoId]: { ...details[audio.youtubeVideoId], youtubeVideoId: otherAudio.youtubeVideoId,
+        channelId: "other", originalChannelId: "other-topic" }
+    });
+    expect(Object.fromEntries(bothArtists.duplicateRemovals.map(r => [r.removedYoutubeVideoId, r.keptYoutubeVideoId])))
+      .toEqual({ [audio.youtubeVideoId]: mv.youtubeVideoId, [otherAudio.youtubeVideoId]: other.youtubeVideoId });
+  });
+
   it.each([" / ", "/", " - ", " | "])("recognizes channel-prefixed releases without song metadata: %s", separator => {
     expect(buildDuplicateTitleCore(`FLOW GLOW${separator}BOUNCE BACK！【Official Music Video】`, { channelName: "hololive FLOW GLOW" })).toBe("bounce back");
     expect(buildDuplicateTitleCore(`Future Artist${separator}Silver Horizon【Official Music Video】`, { channelName: "Future Artist Official Channel" })).toBe("silver horizon");

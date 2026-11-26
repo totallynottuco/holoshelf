@@ -147,6 +147,7 @@ import {
 import {
   KNOWN_HOLOLIVE_MUSIC_DUPLICATE_REPLACEMENTS,
   buildDuplicateTitleCore,
+  topicRecordingTitleKey,
   getRowCleanupReason,
   hasCompatibleHolodexTopicDuplicateDuration,
   hasCompatibleHololiveMusicRecording,
@@ -365,7 +366,7 @@ type BracketQuotaGroup = {
   style: HololiveBracketGenerationStyle;
 };
 const STARTUP_MAINTENANCE_SETTING = "internal.startupMaintenanceVersion";
-const STARTUP_MAINTENANCE_VERSION = "4";
+const STARTUP_MAINTENANCE_VERSION = "5";
 const OFFICIAL_ROSTER_CLASSIFICATION_FINGERPRINT = createHash("sha256")
   .update(JSON.stringify(HOLOLIVE_IDOLS.map(({ id, displayName, generation, youtubeChannelId }) => (
     [id, displayName, generation, youtubeChannelId]
@@ -12937,7 +12938,7 @@ export class DatabaseService {
         [
           row.canonical_song_key,
           buildDuplicateTitleCore(row.song_name || row.title, { channelName: row.channel_name })
-        ].filter(Boolean)
+        ].filter(Boolean).map(topicRecordingTitleKey)
       );
       for (const duplicateKey of duplicateKeys) {
         const key = JSON.stringify([row.topic_id, duplicateKey]);
