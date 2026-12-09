@@ -283,10 +283,6 @@ function itemTitle(item: HololiveMusicResolvedItem | null | undefined): string {
   return hololiveResolvedItemTitle(item, "Nothing selected");
 }
 
-function isPermanentYouTubePlaybackError(errorCode?: number): boolean {
-  return errorCode === 100 || errorCode === 101 || errorCode === 150;
-}
-
 function resolvePlaybackSource(
   value?: HololiveMusicPlaybackSource | null
 ): HololiveMusicPlaybackSource {
@@ -579,7 +575,7 @@ function YouTubePlayer({
             }
           },
           onStateChange: (event) => handlePlayerStateChange(event.data),
-          onError: (event) => onErrorRef.current(event.data)
+          onError: (event) => { if (!cancelled) onErrorRef.current(event.data); }
         }
       });
     }
@@ -1182,7 +1178,7 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
   } | null>(null);
   const profileContextSeqRef = useRef(0);
   const handledEndedPlaybackTokenRef = useRef<string | null>(null);
-  const unavailableVideoHandlingRef = useRef<Set<string>>(new Set());
+  const failedPlaybackIds = useRef(new Set<string>());
   const initialPlayerLoadStartedRef = useRef(false);
   const playerProviderMountedRef = useRef(true);
 
@@ -1532,85 +1528,17 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  async function handlePlayerError(errorCode: number | undefined, mode: AutoplayAdvanceMode) {
-    const errorDetail = errorCode ? `Error ${errorCode}.` : null;
-    if (!currentVideoId || !isPermanentYouTubePlaybackError(errorCode)) {
-      notifyPlayer("YouTube could not play this video", "error", errorDetail);
-      if (state?.autoplayEnabled) {
-        if (mode === "profile-context" && profileContext && profileContext.songIds.length > 1) {
-          void playProfileContextNext();
-        } else {
-          void playNext(1);
-        }
-      }
-      return;
-    }
-
-    const failedVideoId = currentVideoId;
-    if (unavailableVideoHandlingRef.current.has(failedVideoId)) {
-      return;
-    }
-    unavailableVideoHandlingRef.current.add(failedVideoId);
-
-    try {
-      setPauseSignal((value) => value + 1);
-      setPlaying(false);
-      const response = await api.invoke("hololive:music:mark-unavailable", {
-        youtubeVideoId: failedVideoId,
-        title: currentItem ? itemTitle(currentItem) : null,
-        sourceUrl: currentItem?.music?.youtubeUrl ?? currentItem?.sourceUrlSnapshot ?? null,
-        reason: errorDetail
-      });
-      window.dispatchEvent(
-        new CustomEvent("hololive-music-excluded", {
-          detail: {
-            youtubeVideoId: response.removedYoutubeVideoId,
-            titleSnapshot: currentItem ? itemTitle(currentItem) : null,
-            sourceUrlSnapshot: currentItem?.music?.youtubeUrl ?? currentItem?.sourceUrlSnapshot ?? null,
-            createdAt: new Date().toISOString()
-          }
-        })
-      );
-      setData(response.data);
-      setProfileContext(null);
-      profileContextPreferenceRef.current = null;
-
-      if (response.replacementYoutubeVideoId) {
-        notifyPlayer(
-          "Video unavailable; switched versions",
-          "info",
-          response.replacementTitle ? `Now playing ${response.replacementTitle}.` : null
-        );
-        setMiniDismissedState(false);
-        void resolveProfileContext(response.replacementYoutubeVideoId);
-        requestPlayback(response.replacementYoutubeVideoId);
-        return;
-      }
-
-      notifyPlayer("Video unavailable; hidden from library", "error", errorDetail);
-      if (state?.autoplayEnabled) {
-        if (mode === "profile-context" && profileContext && profileContext.songIds.length > 1) {
-          void playProfileContextNext();
-        } else {
-          void playNext(1);
-        }
-      }
-    } catch (error) {
-      console.error(error);
-      notifyPlayer(
-        "YouTube could not play this video",
-        "error",
-        error instanceof Error ? error.message : errorDetail
-      );
-      if (state?.autoplayEnabled) {
-        if (mode === "profile-context" && profileContext && profileContext.songIds.length > 1) {
-          void playProfileContextNext();
-        } else {
-          void playNext(1);
-        }
-      }
-    } finally {
-      unavailableVideoHandlingRef.current.delete(failedVideoId);
+  function handlePlayerError(errorCode: number | undefined, mode: AutoplayAdvanceMode) {
+    // An iframe error describes this playback attempt. Catalog availability is
+    // checked separately by the YouTube refresh with the user's playback region.
+    setPlaying(false);
+    notifyPlayer("YouTube could not play this video", "error", errorCode ? `Error ${errorCode}.` : null);
+    if (!currentVideoId || !state?.autoplayEnabled || failedPlaybackIds.current.has(currentVideoId)) return;
+    failedPlaybackIds.current.add(currentVideoId);
+    if (mode === "profile-context" && profileContext && profileContext.songIds.length > 1) {
+      void playProfileContextNext();
+    } else {
+      void playNext(1);
     }
   }
 
@@ -1898,7 +1826,10 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
         playSignal={playSignal}
         playTargetVideoId={playTargetVideoId}
         pauseSignal={pauseSignal}
-        onPlayingChange={setPlaying}
+        onPlayingChange={isPlaying => {
+          if (isPlaying) failedPlaybackIds.current.clear();
+          setPlaying(isPlaying);
+        }}
         onEnded={(mode) => void handleEnded(mode)}
         onError={(errorCode, mode) => void handlePlayerError(errorCode, mode)}
         onTogglePlayPause={togglePlayPause}

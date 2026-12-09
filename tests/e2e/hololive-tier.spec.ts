@@ -533,6 +533,7 @@ test.beforeEach(async ({ page }) => {
       __holoshelfYoutubePlayCount?: number;
       __holoshelfYoutubeLastVideoId?: string | null;
       __holoshelfYoutubeEmitEnded?: () => void;
+      __holoshelfYoutubeEmitError?: (code: number) => void;
       YT?: {
         Player: new (
           element: HTMLElement,
@@ -594,6 +595,7 @@ test.beforeEach(async ({ page }) => {
           element.appendChild(iframe);
         }
         targetWindow.__holoshelfYoutubeLastVideoId = this.videoId;
+        targetWindow.__holoshelfYoutubeEmitError = code => this.events?.onError?.({data: code});
         targetWindow.__holoshelfYoutubeEmitEnded = () => {
           this.playerState = 0;
           this.events?.onStateChange?.({ data: 0 });
@@ -2313,6 +2315,23 @@ test("@smoke uses the Hololive player route with playlists and queue actions", a
   await page.locator(".hololive-queue-panel").getByTitle("Clear queue").click();
   await expect(page.locator(".hololive-queue-panel .hololive-player-song-list li")).toHaveCount(0);
   await expect(page.locator(".hololive-now-playing")).toContainText("Tokino Sora Cover Song");
+});
+
+test("keeps the selected song in the library after YouTube playback errors", async ({ page }) => {
+  await page.locator('.hololive-pool .hololive-idol-tile[data-idol-id="tokino-sora"]').first().click();
+  const songs = page.locator(".hololive-profile-shelf .hololive-profile-accordion").filter({hasText: "Original Songs"});
+  await songs.locator("summary").click();
+  const song = songs.getByRole("button", {name: /^Play Tokino Sora Original Song now$/});
+  await song.click();
+  const autoplay = page.locator(".hololive-persistent-player.mini").getByRole("button", {name: "Toggle autoplay"});
+  await autoplay.click();
+  await expect(autoplay).toHaveAttribute("title", "Autoplay: off");
+  for (const code of [100, 101, 150]) {
+    await page.evaluate(code => (window as typeof window & {__holoshelfYoutubeEmitError: (code: number) => void})
+      .__holoshelfYoutubeEmitError(code), code);
+    await expect(page.getByText(`Error ${code}.`, {exact: true}).last()).toBeVisible();
+    await expect(song).toBeVisible();
+  }
 });
 
 test("plays a profile song and adds it to a playlist", async ({ page }) => {
