@@ -1184,6 +1184,7 @@ function mockQueueAdd(payload: IpcChannelMap["hololive:player:queue:add"]["reque
         ? {
             ...state,
             playbackSourceType: "queue",
+            shuffleEnabled: state.playbackSourceType !== "playlist" && state.shuffleEnabled,
             currentQueueItemId: item.id,
             currentPlaylistId: null,
             currentPlaylistItemId: null,
@@ -1222,6 +1223,7 @@ function mockQueueBulkAdd(payload: IpcChannelMap["hololive:player:queue:bulk-add
         ? {
             ...state,
             playbackSourceType: "queue",
+            shuffleEnabled: state.playbackSourceType !== "playlist" && state.shuffleEnabled,
             currentQueueItemId: items[0]?.id ?? null,
             currentPlaylistId: null,
             currentPlaylistItemId: null,
@@ -4172,6 +4174,7 @@ const mockBridge: HoloshelfBridge = {
           mockHololivePlayerData.state = {
             ...mockHololivePlayerData.state,
             playbackSourceType: "playlist",
+            shuffleEnabled: Boolean(payload.itemId) && mockHololivePlayerData.state.shuffleEnabled,
             currentQueueItemId: null,
             currentPlaylistId: playlist.id,
             currentPlaylistItemId: item.id,
@@ -4187,6 +4190,7 @@ const mockBridge: HoloshelfBridge = {
           mockHololivePlayerData.state = {
             ...mockHololivePlayerData.state,
             playbackSourceType: "library",
+            shuffleEnabled: mockHololivePlayerData.state.playbackSourceType !== "playlist" && mockHololivePlayerData.state.shuffleEnabled,
             currentQueueItemId: null,
             currentPlaylistId: null,
             currentPlaylistItemId: null,
@@ -4302,7 +4306,8 @@ const mockBridge: HoloshelfBridge = {
                 ? mockHololivePlayerData.state.currentYoutubeVideoId
                 : payload.currentYoutubeVideoId,
             repeatMode: payload.repeatMode ?? mockHololivePlayerData.state.repeatMode,
-            shuffleEnabled: payload.shuffleEnabled ?? mockHololivePlayerData.state.shuffleEnabled,
+            shuffleEnabled: payload.shuffleEnabled ?? (mockHololivePlayerData.state.shuffleEnabled &&
+              !(mockHololivePlayerData.state.playbackSourceType === "playlist" && payload.playbackSourceType && payload.playbackSourceType !== "playlist")),
             autoplayEnabled: payload.autoplayEnabled ?? mockHololivePlayerData.state.autoplayEnabled,
             updatedAt: new Date().toISOString()
           };

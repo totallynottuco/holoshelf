@@ -359,6 +359,31 @@ describe("DatabaseService", () => {
     ]);
   });
 
+  it("keeps shuffle during playlist navigation and clears it for ordinary playback", async () => {
+    const db = await createTempDatabase();
+    seedHololiveBracketSong(db, {
+      idolId: "tokino-sora", idolName: "Sora", channelId: "sora", topicId: "Original_Song",
+      suffix: "shuffle", viewCount: 123
+    });
+    const youtubeVideoId = "tokino-sora-shuffle";
+    db.setHololiveMusicMarker({ youtubeVideoId, marker: "favorite" });
+    const favorites = db.getHololiveMusicPlayerData().playlists.find(list => list.systemId === "favorites")!;
+    const playlistId = favorites.id;
+    const itemId = favorites.items![0].id;
+    const start = () => db.updateHololiveMusicPlayerState({
+      playbackSourceType: "playlist", currentPlaylistId: playlistId, currentPlaylistItemId: itemId,
+      currentYoutubeVideoId: youtubeVideoId, shuffleEnabled: true
+    });
+    start();
+    expect(db.playHololiveMusicPlaylist({ playlistId, itemId }).state.shuffleEnabled).toBe(true);
+    expect(db.playHololiveMusicPlaylist({ playlistId }).state.shuffleEnabled).toBe(false);
+    start();
+    expect(db.playHololiveMusicVideo(youtubeVideoId).state.shuffleEnabled).toBe(false);
+    start();
+    expect(db.playHololiveMusicVisibleVideos([youtubeVideoId]).state.shuffleEnabled).toBe(false);
+    expect(db.getHololiveMusicPlayerData().playlists.find(list => list.id === playlistId)).toEqual(favorites);
+  });
+
   it("sorts the Hololive music library before pagination", async () => {
     const database = await createTempDatabase();
     const seedSong = (suffix: string, publishedAt: string, viewCount: number) => {

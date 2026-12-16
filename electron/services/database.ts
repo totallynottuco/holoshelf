@@ -4185,6 +4185,8 @@ export class DatabaseService {
 
     this.setHololiveMusicPlayerStateRow({
       playbackSourceType: "playlist",
+      // Play on the playlist starts in order. Selecting a track keeps the current mode.
+      shuffleEnabled: requestedItemId ? undefined : false,
       currentQueueItemId: null,
       currentPlaylistId: playlist.id,
       currentPlaylistItemId: item.id,
@@ -4524,6 +4526,8 @@ export class DatabaseService {
     autoplayEnabled?: boolean | null;
   }): HololiveMusicPlayerData["state"] {
     const current = this.ensureHololiveMusicPlayerState();
+    const leavingPlaylist = current.playbackSourceType === "playlist" &&
+      input.playbackSourceType != null && input.playbackSourceType !== "playlist";
     const next = {
       playbackSourceType: input.playbackSourceType ?? current.playbackSourceType,
       currentQueueItemId:
@@ -4537,7 +4541,7 @@ export class DatabaseService {
           ? current.currentYoutubeVideoId ?? null
           : input.currentYoutubeVideoId ?? null,
       repeatMode: input.repeatMode ?? current.repeatMode,
-      shuffleEnabled: input.shuffleEnabled ?? current.shuffleEnabled,
+      shuffleEnabled: input.shuffleEnabled ?? (!leavingPlaylist && current.shuffleEnabled),
       autoplayEnabled: input.autoplayEnabled ?? current.autoplayEnabled
     };
     if (!this.isHololiveMusicRepeatMode(next.repeatMode)) {

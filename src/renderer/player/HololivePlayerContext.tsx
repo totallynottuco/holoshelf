@@ -37,6 +37,7 @@ import { hololiveResolvedItemTitle } from "../components/HololiveMusicText";
 import { HololivePlaylistMenu } from "../components/HololivePlaylistMenu";
 import { useHololiveActionToast } from "../components/HololiveActionToast";
 import { useDismissableLayer } from "../lib/useDismissableLayer";
+import { startShuffle, syncPlaylistShuffle, type PlaylistShuffle, type ShuffleAction } from "./playlistShuffle";
 
 declare global {
   interface Window {
@@ -683,7 +684,7 @@ function HololivePersistentPlayerSurface({
   onError,
   onTogglePlayPause,
   onNext,
-  shuffledPlaylist,
+  playlistPlayback,
   canNext,
   autoplayEnabled,
   onToggleAutoplay,
@@ -710,7 +711,7 @@ function HololivePersistentPlayerSurface({
   onError: (errorCode: number | undefined, mode: AutoplayAdvanceMode) => void;
   onTogglePlayPause: () => void;
   onNext: () => void;
-  shuffledPlaylist: boolean;
+  playlistPlayback: boolean;
   canNext: boolean;
   autoplayEnabled: boolean;
   onToggleAutoplay: () => void;
@@ -854,7 +855,7 @@ function HololivePersistentPlayerSurface({
     return null;
   }
 
-  const autoplayMode: AutoplayAdvanceMode = anchored || shuffledPlaylist ? "active-source" : "profile-context";
+  const autoplayMode: AutoplayAdvanceMode = anchored || playlistPlayback ? "active-source" : "profile-context";
   const currentMarkerLabel = musicMarkerLabel(marker);
 
   const style = anchored
@@ -1069,7 +1070,7 @@ function HololivePersistentPlayerSurface({
               type="button"
               onClick={onNext}
               disabled={!currentVideoId || !canNext}
-              title={shuffledPlaylist ? "Next playlist song" : profileContext ? `Next ${profileContext.mediaGroupLabel} song` : "No profile context"}
+              title={playlistPlayback ? "Next playlist song" : profileContext ? `Next ${profileContext.mediaGroupLabel} song` : "No profile context"}
             >
               <SkipForward size={12} />
             </button>
@@ -1187,7 +1188,21 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const location = useLocation();
   const { showToast, showUndoToast } = useHololiveActionToast();
-  const [data, setData] = useState<HololiveMusicPlayerData | null>(null);
+  const [{ data, shuffle }, setPlayer] = useState<{
+    data: HololiveMusicPlayerData | null;
+    shuffle: PlaylistShuffle | null;
+  }>({ data: null, shuffle: null });
+
+  function setData(
+    update: HololiveMusicPlayerData | ((current: HololiveMusicPlayerData | null) => HololiveMusicPlayerData | null),
+    action: ShuffleAction = "sync"
+  ) {
+    const draw = Math.random();
+    setPlayer(previous => {
+      const next = typeof update === "function" ? update(previous.data) : update;
+      return { data: next, shuffle: syncPlaylistShuffle(previous.shuffle, next, action, draw) };
+    });
+  }
   const media = useRef<YouTubePlayerInstance | null>(null);
   const [priorityItemId, setPriorityItemId] = useState<string | null>(null);
   const [playSignal, setPlaySignal] = useState(0);
@@ -1230,23 +1245,22 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
   const currentItem = data?.currentItem ?? null;
   const currentVideoId = state?.currentYoutubeVideoId ?? currentItem?.youtubeVideoId ?? null;
   const playableCount = useMemo(() => activeItems.filter((item) => item.available).length, [activeItems]);
-  const shuffledPlaylist = Boolean(activePlaylist && state?.shuffleEnabled);
   const wrap = resolveRepeatMode(state?.repeatMode) === "all";
-  const previousIndex = findPlayableItemIndex(activeItems, currentIndex, -1, wrap);
-  // Draw once per track. Edits to a marker, volume, or a playlist name must not reroll Up next.
-  const draw = useMemo(() => Math.random(), [activeItemId, state?.shuffleEnabled, state?.currentPlaylistId]);
+  const previousItem = shuffle ? shuffle.previous : activeItems[findPlayableItemIndex(activeItems, currentIndex, -1, wrap)];
+  const draw = useMemo(() => Math.random(), [activeItemId, state?.shuffleEnabled]);
   const nextItem = useMemo(() => {
     const priority = priorityItemId && queue.find(item => item.id === priorityItemId && item.available);
     if (priority) return priority;
     if (state?.playbackSourceType === "library") {
       return queue.find(item => item.available) ?? null;
     }
-    if (state?.shuffleEnabled) {
+    if (shuffle) return shuffle.next;
+    if (state?.playbackSourceType === "queue" && state.shuffleEnabled) {
       const choices = activeItems.filter(item => item.available && item.id !== activeItemId);
       if (choices.length) return choices[Math.floor(draw * choices.length)];
     }
     return activeItems[findPlayableItemIndex(activeItems, currentIndex, 1, wrap)] ?? null;
-  }, [priorityItemId, queue, state?.playbackSourceType, state?.shuffleEnabled, activeItems, activeItemId, currentIndex, draw, wrap]);
+  }, [priorityItemId, queue, state?.playbackSourceType, state?.shuffleEnabled, shuffle, activeItems, activeItemId, currentIndex, draw, wrap]);
 
   useEffect(() => { setPriorityItemId(null); }, [currentVideoId, activeItemId]);
   const userPlaylists = useMemo(() => (data?.playlists ?? []).filter((playlist) => !playlist.systemId), [data?.playlists]);
@@ -1265,10 +1279,10 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => api.onCatalogUpdated(() => { void loadPlayerData().catch(() => undefined); }), []);
 
-  async function applyPlayerData(work: () => Promise<HololiveMusicPlayerData>, message?: string) {
+  async function applyPlayerData(work: () => Promise<HololiveMusicPlayerData>, message?: string, action: ShuffleAction = "sync") {
     try {
       const next = await work();
-      setData(next);
+      setData(next, action);
       if (message) {
         notifyPlayer(message, "success");
       }
@@ -1280,8 +1294,8 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  async function updateState(input: IpcChannelMap["hololive:player:state:update"]["request"]) {
-    return applyPlayerData(() => api.invoke("hololive:player:state:update", input));
+  async function updateState(input: IpcChannelMap["hololive:player:state:update"]["request"], action: ShuffleAction = "sync") {
+    return applyPlayerData(() => api.invoke("hololive:player:state:update", input), undefined, action);
   }
 
   async function resolveProfileContext(
@@ -1311,9 +1325,8 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
         preferredIdolId: preferred?.idolId ?? null,
         preferredGroupId: preferred?.mediaGroupId ?? null
       });
-      if (sequence === profileContextSeqRef.current) {
-        setProfileContext(context);
-      }
+      if (sequence !== profileContextSeqRef.current) return null;
+      setProfileContext(context);
       return context;
     } catch (error) {
       console.error(error);
@@ -1388,9 +1401,8 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
   }
 
   async function shufflePlaylist(playlist: HololiveMusicPlayerData["playlists"][number]) {
-    const playable = playlist.items?.filter(item => item.available) ?? [];
-    if (!playable.length) return;
-    const item = playable[Math.floor(Math.random() * playable.length)];
+    const item = startShuffle(playlist.items ?? [], currentVideoId, Math.random());
+    if (!item) return;
     const next = await updateState({
       playbackSourceType: "playlist",
       currentPlaylistId: playlist.id,
@@ -1400,19 +1412,26 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
       shuffleEnabled: true,
       autoplayEnabled: true,
       repeatMode: state?.repeatMode === "one" ? "off" : state?.repeatMode
-    });
-    if (next) startPlaylistPlayback(next.state.currentYoutubeVideoId);
+    }, "restart");
+    if (next) {
+      setPriorityItemId(null);
+      failedPlaybackIds.current.clear();
+      if (item.youtubeVideoId === currentVideoId) media.current?.seekTo?.(0, true);
+      startPlaylistPlayback(next.state.currentYoutubeVideoId);
+    }
   }
 
-  async function playPlaylistItem(playlistId: string, itemId?: string | null, shouldPlay = true) {
+  async function playPlaylistItem(playlistId: string, itemId?: string | null, shouldPlay = true, action: ShuffleAction = "sync") {
     const next = await applyPlayerData(
       () => api.invoke("hololive:player:playlist:play", { playlistId, itemId }),
-      shouldPlay ? "Playing playlist" : "Loaded in player"
+      shouldPlay ? "Playing playlist" : "Loaded in player",
+      action
     );
     if (!next) {
       return;
     }
 
+    if (action === "sync") failedPlaybackIds.current.clear();
     if (shouldPlay) {
       startPlaylistPlayback(next.state.currentYoutubeVideoId);
     } else {
@@ -1480,13 +1499,14 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
   }
 
   async function playNext(direction: 1 | -1) {
-    const item = direction === 1 ? nextItem : activeItems[previousIndex];
+    const item = direction === 1 ? nextItem : previousItem;
     if (!item) return;
-    if (item.id === activeItemId) {
+    if (item.id === activeItemId || (shuffle && item === shuffle.next && item.youtubeVideoId === currentVideoId)) {
+      if (shuffle?.wraps) setData(current => current, "next");
       media.current?.seekTo?.(0, true);
       requestPlayback(item.youtubeVideoId);
     } else if (activePlaylist && item.id !== priorityItemId) {
-      await playPlaylistItem(activePlaylist.id, item.id);
+      await playPlaylistItem(activePlaylist.id, item.id, true, direction === 1 ? "next" : "previous");
     } else {
       await playQueueItem(item.id);
     }
@@ -1590,6 +1610,8 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
     notifyPlayer("YouTube could not play this video", "error", errorCode ? `Error ${errorCode}.` : null);
     if (!currentVideoId || !state?.autoplayEnabled || failedPlaybackIds.current.has(currentVideoId)) return;
     failedPlaybackIds.current.add(currentVideoId);
+    if (shuffle?.wraps && nextItem === shuffle.next &&
+        activeItems.every(item => !item.available || failedPlaybackIds.current.has(item.youtubeVideoId))) return;
     if (mode === "profile-context" && profileContext && profileContext.songIds.length > 1) {
       void playProfileContextNext();
     } else {
@@ -1826,7 +1848,7 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
       currentVideoId,
       currentIndex,
       nextItem,
-      canGoBack: previousIndex >= 0,
+      canGoBack: Boolean(previousItem),
       playableCount,
       profileContext,
       playing,
@@ -1847,7 +1869,7 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
       activeItems,
       activePlaylist,
       nextItem,
-      previousIndex,
+      previousItem,
       currentIndex,
       currentItem,
       currentVideoId,
@@ -1881,9 +1903,9 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
           onEnded={(mode) => void handleEnded(mode)}
           onError={(errorCode, mode) => void handlePlayerError(errorCode, mode)}
           onTogglePlayPause={togglePlayPause}
-          shuffledPlaylist={shuffledPlaylist}
-          onNext={() => shuffledPlaylist ? void playNext(1) : void playProfileContextNext()}
-          canNext={shuffledPlaylist ? playableCount > 1 : canPlayProfileNext}
+          playlistPlayback={Boolean(activePlaylist)}
+          onNext={() => activePlaylist ? void playNext(1) : void playProfileContextNext()}
+          canNext={activePlaylist ? Boolean(nextItem) : canPlayProfileNext}
           autoplayEnabled={state?.autoplayEnabled ?? false}
           onToggleAutoplay={() => void toggleMiniAutoplay()}
           onAddToPlaylist={addCurrentVideoToPlaylist}
