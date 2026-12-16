@@ -6,6 +6,7 @@ import initSqlJs, { type Database } from "sql.js";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { cleanLegacyOrphans } from "./legacyOrphanCleanup";
 import {
   createRollingDatabaseBackup,
   createTimestampedDatabaseBackup,
@@ -1395,7 +1396,8 @@ const MIGRATIONS = [
       source_url TEXT NOT NULL, updated_at TEXT NOT NULL,
       PRIMARY KEY(youtube_video_id,basis,source_url)
     );
-  ` }
+  ` },
+  { version: 39, migrate: cleanLegacyOrphans }
 ];
 
 export interface DatabaseServiceOptions {
@@ -14644,19 +14646,32 @@ export class DatabaseService {
         continue;
       }
 
-      this.requireDb().run("BEGIN");
+      const db = this.requireDb();
+      db.run("BEGIN");
+      let compact = false;
       try {
-        this.requireDb().run(migration.sql);
-        this.requireDb().run("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)", [
+        if (migration.migrate) {
+          const result = migration.migrate(db, this.options.persistWrites === false ? null : this.backupDirectory);
+          if (result === "deferred") {
+            db.run("ROLLBACK");
+            console.warn("Legacy cleanup deferred until a recovery file can be saved.");
+            continue;
+          }
+          compact = result === "compact";
+        } else {
+          db.run(migration.sql);
+        }
+        db.run("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)", [
           migration.version,
           new Date().toISOString()
         ] as never[]);
-        this.requireDb().run("COMMIT");
+        db.run("COMMIT");
         this.dirty = true;
       } catch (error) {
-        this.requireDb().run("ROLLBACK");
+        db.run("ROLLBACK");
         throw error;
       }
+      if (compact) db.run("VACUUM");
     }
   }
 

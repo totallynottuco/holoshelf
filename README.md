@@ -67,7 +67,9 @@ Statistics cover every active official catalog video, including group songs with
 
 When using `--db`, `--images`, or `--artifacts`, seed generation uses those resolved source paths too. An explicit missing database fails instead of silently reusing an older seed.
 
-Database startup maintenance now persists one complete snapshot after its migrations, channel updates, and cleanup finish. Normal user edits retain immediate persistence. In the bundled-database benchmark this reduced startup from **8.41 to 5.43 seconds**, and reduced full SQLite writes from **182 to one**. A failed startup leaves the original disk snapshot unchanged. The release tool uses this immediately; choose a full app update once to include the startup improvement in the installed app, then use data-only updates for subsequent catalog refreshes.
+Database startup maintenance saves one complete snapshot after migrations, channel updates and cleanup finish. Normal edits save immediately. A failed startup leaves the original disk snapshot unchanged.
+
+Version 1.2.4 runs a one-time cleanup of legacy rows left by deleted brackets and removed catalog items. If it finds rows to remove, it saves and verifies a compressed copy in `backups/holoshelf-legacy-*.json.gz` before committing the cleanup. The file stays on your computer and includes the original table columns and values, including any old match picks. If the copy cannot be saved, cleanup rolls back and retries on the next launch. Edited tracking records and entries still used by saved matches stay in the database.
 
 Interrupted Holodex refreshes can resume from completed API responses under `data/release-request-cache`. Saved responses bypass network requests and quota waits; API credentials are hashed for cache identity and are not stored in the cache. Sessions expire after one hour and are invalidated when a refresh completes. Changing the database version, query options, or API credentials prevents inappropriate reuse. A resumed dataset keeps the original fetch session's timestamp. Every completed run starts fresh next time. To discard an unfinished session explicitly:
 

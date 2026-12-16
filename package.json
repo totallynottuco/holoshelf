@@ -1,6 +1,6 @@
 {
   "name": "holoshelf",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "description": "Windows-only personal Hololive catalog, music, talent, and bracket shelf.",
   "main": "dist-electron/electron/main.js",
   "scripts": {
@@ -110,7 +110,7 @@
       }
     ],
     "releaseInfo": {
-      "releaseNotes": "Holoshelf now checks for new songs and stats shortly after opening and every 30 minutes while running. If a download fails, the app retries automatically. After waking from sleep, it checks whether an update is due. This fixes a timing issue that could delay updates for nearly 12 hours."
+      "releaseNotes": "Holoshelf now cleans up leftover records from deleted brackets and songs once on startup. It saves a local recovery copy before committing any cleanup. Saved brackets, playlists, favorites and personal notes stay intact. Deleted brackets no longer keep outdated songs in the library."
     },
     "win": {
       "icon": "ico.ico",
