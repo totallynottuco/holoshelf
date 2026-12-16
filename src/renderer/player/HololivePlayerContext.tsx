@@ -23,7 +23,6 @@ import {
 } from "lucide-react";
 import type {
   HololiveMusicMarker,
-  HololiveMusicPlaybackSource,
   HololiveMusicPlayerData,
   HololiveMusicRepeatMode,
   HololiveMusicResolvedItem,
@@ -68,6 +67,14 @@ interface YouTubePlayerInstance {
   loadVideoById(videoId: string): void;
   playVideo(): void;
   pauseVideo(): void;
+  getCurrentTime?(): number;
+  getDuration?(): number;
+  seekTo?(seconds: number, allowSeekAhead: boolean): void;
+  getVolume?(): number;
+  setVolume?(value: number): void;
+  isMuted?(): boolean;
+  mute?(): void;
+  unMute?(): void;
   destroy(): void;
 }
 
@@ -124,6 +131,8 @@ interface HololivePlayerContextValue {
   currentItem: HololiveMusicResolvedItem | null;
   currentVideoId: string | null;
   currentIndex: number;
+  nextItem: HololiveMusicResolvedItem | null;
+  canGoBack: boolean;
   playableCount: number;
   profileContext: HololiveProfilePlaybackContext | null;
   playing: boolean;
@@ -142,6 +151,12 @@ interface HololivePlayerContextValue {
   playVisibleVideos: (youtubeVideoIds: string[]) => Promise<HololiveMusicPlayerData | null>;
   playNext: (direction: 1 | -1) => Promise<void>;
   togglePlayPause: () => void;
+}
+
+// Only the transport subscribes to the clock. Never re-render the library on a timer.
+const MediaContext = createContext<{ current: YouTubePlayerInstance | null } | null>(null);
+export function useYouTubeMedia() {
+  return useContext(MediaContext);
 }
 
 const HololivePlayerContext = createContext<HololivePlayerContextValue | null>(null);
@@ -282,12 +297,6 @@ function findPlayableItemIndex(
 
 function itemTitle(item: HololiveMusicResolvedItem | null | undefined): string {
   return hololiveResolvedItemTitle(item, "Nothing selected");
-}
-
-function resolvePlaybackSource(
-  value?: HololiveMusicPlaybackSource | null
-): HololiveMusicPlaybackSource {
-  return value === "queue" || value === "playlist" || value === "library" ? value : "library";
 }
 
 function resolveRepeatMode(value?: HololiveMusicRepeatMode | null): HololiveMusicRepeatMode {
@@ -467,6 +476,7 @@ function YouTubePlayer({
   onEnded,
   onError
 }: YouTubePlayerProps) {
+  const media = useYouTubeMedia();
   const shellRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const playerRef = useRef<YouTubePlayerInstance | null>(null);
@@ -556,7 +566,8 @@ function YouTubePlayer({
         return;
       }
 
-      if (cancelled || !window.YT?.Player) {
+      if (cancelled) return;
+      if (!window.YT?.Player) {
         clearYouTubeShell(shell);
         return;
       }
@@ -570,12 +581,14 @@ function YouTubePlayer({
         playerVars: getYouTubePlayerVars(shouldAutoplay),
         events: {
           onReady: () => {
+            if (cancelled) return;
+            if (media) media.current = playerRef.current;
             onPlayingChangeRef.current(false);
             if (pendingPlayRef.current && playYouTubePlayer(playerRef.current)) {
               pendingPlayRef.current = false;
             }
           },
-          onStateChange: (event) => handlePlayerStateChange(event.data),
+          onStateChange: (event) => { if (!cancelled) handlePlayerStateChange(event.data); },
           onError: (event) => { if (!cancelled) onErrorRef.current(event.data); }
         }
       });
@@ -586,6 +599,7 @@ function YouTubePlayer({
     return () => {
       cancelled = true;
       const player = playerRef.current;
+      if (media && media.current === player) media.current = null;
       playerRef.current = null;
       iframeRef.current = null;
       videoIdRef.current = null;
@@ -601,7 +615,7 @@ function YouTubePlayer({
 
       clearYouTubeShell(shell);
     };
-  }, [handlePlayerStateChange, videoId]);
+  }, [handlePlayerStateChange, media, videoId]);
 
   useEffect(() => {
     if (playSignal === playSignalRef.current) {
@@ -616,15 +630,18 @@ function YouTubePlayer({
     if (videoId && !isYouTubePlayerInstance(playerRef.current) && iframeRef.current) {
       iframeRef.current.src = getYouTubeEmbedUrl(videoId, true);
     }
-    if (videoId && isYouTubePlayerInstance(playerRef.current) && videoIdRef.current !== videoId) {
-      playerRef.current.loadVideoById(videoId);
+    // A new iframe can expose playVideo before it is ready to receive commands.
+    // Leave the request pending until onReady has published this player.
+    const readyPlayer = media?.current ?? null;
+    if (videoId && isYouTubePlayerInstance(readyPlayer) && videoIdRef.current !== videoId) {
+      readyPlayer.loadVideoById(videoId);
       videoIdRef.current = videoId;
       handledEndedPlaybackTokenRef.current = null;
     }
-    if (playYouTubePlayer(playerRef.current)) {
+    if (playYouTubePlayer(readyPlayer)) {
       pendingPlayRef.current = false;
     }
-  }, [playSignal, playTargetVideoId, videoId]);
+  }, [media, playSignal, playTargetVideoId, videoId]);
 
   useEffect(() => {
     if (pauseSignal === pauseSignalRef.current) {
@@ -780,11 +797,14 @@ function HololivePersistentPlayerSurface({
 
     scheduleUpdate();
     window.addEventListener("resize", scheduleUpdate);
+    window.addEventListener("hololive-player-layout", scheduleUpdate);
     window.addEventListener("scroll", scheduleUpdate, true);
 
     const anchor = document.querySelector(".hololive-youtube-frame-anchor");
     if (anchor) {
-      observer = new ResizeObserver(scheduleUpdate);
+      // ResizeObserver runs after layout. Waiting for another frame makes the
+      // floating iframe trail the divider during a drag.
+      observer = new ResizeObserver(updateAnchorRect);
       observer.observe(anchor);
       currentAnchor = anchor;
     }
@@ -796,7 +816,7 @@ function HololivePersistentPlayerSurface({
         observer = null;
         currentAnchor = nextAnchor;
         if (nextAnchor) {
-          observer = new ResizeObserver(scheduleUpdate);
+          observer = new ResizeObserver(updateAnchorRect);
           observer.observe(nextAnchor);
         }
         scheduleUpdate();
@@ -814,6 +834,7 @@ function HololivePersistentPlayerSurface({
       window.cancelAnimationFrame(animationFrame);
       anchorRetryTimers.forEach((timer) => window.clearTimeout(timer));
       window.removeEventListener("resize", scheduleUpdate);
+      window.removeEventListener("hololive-player-layout", scheduleUpdate);
       window.removeEventListener("scroll", scheduleUpdate, true);
       observer?.disconnect();
     };
@@ -1167,6 +1188,8 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
   const location = useLocation();
   const { showToast, showUndoToast } = useHololiveActionToast();
   const [data, setData] = useState<HololiveMusicPlayerData | null>(null);
+  const media = useRef<YouTubePlayerInstance | null>(null);
+  const [priorityItemId, setPriorityItemId] = useState<string | null>(null);
   const [playSignal, setPlaySignal] = useState(0);
   const [playTargetVideoId, setPlayTargetVideoId] = useState<string | null>(null);
   const [pauseSignal, setPauseSignal] = useState(0);
@@ -1208,6 +1231,24 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
   const currentVideoId = state?.currentYoutubeVideoId ?? currentItem?.youtubeVideoId ?? null;
   const playableCount = useMemo(() => activeItems.filter((item) => item.available).length, [activeItems]);
   const shuffledPlaylist = Boolean(activePlaylist && state?.shuffleEnabled);
+  const wrap = resolveRepeatMode(state?.repeatMode) === "all";
+  const previousIndex = findPlayableItemIndex(activeItems, currentIndex, -1, wrap);
+  // Draw once per track. Edits to a marker, volume, or a playlist name must not reroll Up next.
+  const draw = useMemo(() => Math.random(), [activeItemId, state?.shuffleEnabled, state?.currentPlaylistId]);
+  const nextItem = useMemo(() => {
+    const priority = priorityItemId && queue.find(item => item.id === priorityItemId && item.available);
+    if (priority) return priority;
+    if (state?.playbackSourceType === "library") {
+      return queue.find(item => item.available) ?? null;
+    }
+    if (state?.shuffleEnabled) {
+      const choices = activeItems.filter(item => item.available && item.id !== activeItemId);
+      if (choices.length) return choices[Math.floor(draw * choices.length)];
+    }
+    return activeItems[findPlayableItemIndex(activeItems, currentIndex, 1, wrap)] ?? null;
+  }, [priorityItemId, queue, state?.playbackSourceType, state?.shuffleEnabled, activeItems, activeItemId, currentIndex, draw, wrap]);
+
+  useEffect(() => { setPriorityItemId(null); }, [currentVideoId, activeItemId]);
   const userPlaylists = useMemo(() => (data?.playlists ?? []).filter((playlist) => !playlist.systemId), [data?.playlists]);
   const currentMarker = currentItem?.music?.marker ?? null;
   const canPlayProfileNext = Boolean(profileContext && profileContext.currentIndex >= 0 && profileContext.songIds.length > 1);
@@ -1296,27 +1337,6 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
           console.error("Failed to save mini player visibility state", error);
         });
     }
-  }
-
-  async function playQueueIndex(index: number) {
-    const item = queue[index];
-    if (!item?.available) {
-      return;
-    }
-
-    const next = await updateState({
-      playbackSourceType: "queue",
-      currentQueueItemId: item.id,
-      currentPlaylistId: null,
-      currentPlaylistItemId: null,
-      currentYoutubeVideoId: item.youtubeVideoId
-    });
-    if (!next) {
-      return;
-    }
-    setMiniDismissedState(false);
-    void resolveProfileContext(next.state.currentYoutubeVideoId);
-    requestPlayback(next.state.currentYoutubeVideoId);
   }
 
   async function playQueueItem(itemId: string) {
@@ -1425,6 +1445,19 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
       () => api.invoke("hololive:player:queue:add", { youtubeVideoId, placement }),
       placement === "now" ? "Playing now" : placement === "next" ? "Queued next" : "Added to queue"
     );
+    if (next && placement === "next") {
+      const previous = new Set(queue.map(item => item.id));
+      const added = next.queue.find(item => item.youtubeVideoId === youtubeVideoId && !previous.has(item.id));
+      if (added) {
+        // Outside queue playback the existing add operation appends. Put the request first
+        // so playing it still leaves the rest of the queue in the user's chosen order.
+        if (!next.state.currentQueueItemId && next.queue[0]?.id !== added.id) {
+          const itemIds = [added.id, ...next.queue.filter(item => item.id !== added.id).map(item => item.id)];
+          await applyPlayerData(() => api.invoke("hololive:player:queue:reorder", { itemIds }));
+        }
+        setPriorityItemId(added.id);
+      }
+    }
     if (next && placement === "now") {
       setMiniDismissedState(false);
       void resolveProfileContext(next.state.currentYoutubeVideoId);
@@ -1447,22 +1480,15 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
   }
 
   async function playNext(direction: 1 | -1) {
-    if (direction === 1 && shuffledPlaylist && activePlaylist) {
-      const others = activeItems.filter(item => item.available && item.id !== activeItemId);
-      if (others.length) {
-        const item = others[Math.floor(Math.random() * others.length)];
-        await playPlaylistItem(activePlaylist.id, item.id);
-      }
-      return;
-    }
-    const start = currentIndex >= 0 ? currentIndex : -1;
-    const wrap = resolveRepeatMode(state?.repeatMode) === "all";
-    const nextIndex = findPlayableItemIndex(activeItems, start, direction, wrap);
-
-    if (nextIndex >= 0 && resolvePlaybackSource(state?.playbackSourceType) === "queue") {
-      await playQueueIndex(nextIndex);
-    } else if (nextIndex >= 0 && resolvePlaybackSource(state?.playbackSourceType) === "playlist" && activePlaylist) {
-      await playPlaylistItem(activePlaylist.id, activeItems[nextIndex]?.id ?? null);
+    const item = direction === 1 ? nextItem : activeItems[previousIndex];
+    if (!item) return;
+    if (item.id === activeItemId) {
+      media.current?.seekTo?.(0, true);
+      requestPlayback(item.youtubeVideoId);
+    } else if (activePlaylist && item.id !== priorityItemId) {
+      await playPlaylistItem(activePlaylist.id, item.id);
+    } else {
+      await playQueueItem(item.id);
     }
   }
 
@@ -1600,6 +1626,7 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
     }
 
     if (state.repeatMode === "one") {
+      media.current?.seekTo?.(0, true);
       requestPlayback(currentVideoId);
       return;
     }
@@ -1616,18 +1643,6 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
     }
 
     if (mode === "profile-context") {
-      return;
-    }
-
-    if (state.shuffleEnabled && state.playbackSourceType === "queue") {
-      const playableIndexes = activeItems
-        .map((item, index) => (item.available && index !== currentIndex ? index : -1))
-        .filter((index) => index >= 0);
-      const nextIndex = playableIndexes[Math.floor(Math.random() * playableIndexes.length)];
-
-      if (nextIndex !== undefined) {
-        await playQueueIndex(nextIndex);
-      }
       return;
     }
 
@@ -1810,6 +1825,8 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
       currentItem,
       currentVideoId,
       currentIndex,
+      nextItem,
+      canGoBack: previousIndex >= 0,
       playableCount,
       profileContext,
       playing,
@@ -1829,6 +1846,8 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
     [
       activeItems,
       activePlaylist,
+      nextItem,
+      previousIndex,
       currentIndex,
       currentItem,
       currentVideoId,
@@ -1842,40 +1861,42 @@ export function HololivePlayerProvider({ children }: { children: ReactNode }) {
   );
 
   return (
-    <HololivePlayerContext.Provider value={value}>
-      {children}
-      <HololivePersistentPlayerSurface
-        currentVideoId={currentVideoId}
-        currentItem={currentItem}
-        profileContext={profileContext}
-        playlists={userPlaylists}
-        marker={currentMarker}
-        playing={playing}
-        playSignal={playSignal}
-        playTargetVideoId={playTargetVideoId}
-        pauseSignal={pauseSignal}
-        onPlayingChange={isPlaying => {
-          if (isPlaying) failedPlaybackIds.current.clear();
-          setPlaying(isPlaying);
-        }}
-        onEnded={(mode) => void handleEnded(mode)}
-        onError={(errorCode, mode) => void handlePlayerError(errorCode, mode)}
-        onTogglePlayPause={togglePlayPause}
-        shuffledPlaylist={shuffledPlaylist}
-        onNext={() => shuffledPlaylist ? void playNext(1) : void playProfileContextNext()}
-        canNext={shuffledPlaylist ? playableCount > 1 : canPlayProfileNext}
-        autoplayEnabled={state?.autoplayEnabled ?? false}
-        onToggleAutoplay={() => void toggleMiniAutoplay()}
-        onAddToPlaylist={addCurrentVideoToPlaylist}
-        onSetMarker={setCurrentVideoMarker}
-        onExclude={excludeCurrentVideo}
-        onViewInShelf={viewCurrentVideoInShelf}
-        onClose={closeMiniPlayer}
-        miniDismissed={miniDismissed}
-        miniBounds={miniBounds}
-        onMiniBoundsChange={updateMiniBounds}
-      />
-    </HololivePlayerContext.Provider>
+    <MediaContext.Provider value={media}>
+      <HololivePlayerContext.Provider value={value}>
+        {children}
+        <HololivePersistentPlayerSurface
+          currentVideoId={currentVideoId}
+          currentItem={currentItem}
+          profileContext={profileContext}
+          playlists={userPlaylists}
+          marker={currentMarker}
+          playing={playing}
+          playSignal={playSignal}
+          playTargetVideoId={playTargetVideoId}
+          pauseSignal={pauseSignal}
+          onPlayingChange={isPlaying => {
+            if (isPlaying) failedPlaybackIds.current.clear();
+            setPlaying(isPlaying);
+          }}
+          onEnded={(mode) => void handleEnded(mode)}
+          onError={(errorCode, mode) => void handlePlayerError(errorCode, mode)}
+          onTogglePlayPause={togglePlayPause}
+          shuffledPlaylist={shuffledPlaylist}
+          onNext={() => shuffledPlaylist ? void playNext(1) : void playProfileContextNext()}
+          canNext={shuffledPlaylist ? playableCount > 1 : canPlayProfileNext}
+          autoplayEnabled={state?.autoplayEnabled ?? false}
+          onToggleAutoplay={() => void toggleMiniAutoplay()}
+          onAddToPlaylist={addCurrentVideoToPlaylist}
+          onSetMarker={setCurrentVideoMarker}
+          onExclude={excludeCurrentVideo}
+          onViewInShelf={viewCurrentVideoInShelf}
+          onClose={closeMiniPlayer}
+          miniDismissed={miniDismissed}
+          miniBounds={miniBounds}
+          onMiniBoundsChange={updateMiniBounds}
+        />
+      </HololivePlayerContext.Provider>
+    </MediaContext.Provider>
   );
 }
 

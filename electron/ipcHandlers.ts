@@ -1,3 +1,4 @@
+import { downloadPlayerMedia, playerDownloadFileName } from "./services/playerDownload";
 import { app, dialog, ipcMain, shell } from "electron";
 import type { IpcMainInvokeEvent } from "electron";
 import nodeFs from "node:fs";
@@ -31,6 +32,7 @@ import type { YouTubeVideoStatsService } from "./services/youtubeVideoStatsServi
 import type { CatalogUpdateService } from "./services/catalogUpdateService";
 
 const TRANSPARENT_PIXEL = { r: 0, g: 0, b: 0, alpha: 0 };
+const PLAYER_DOWNLOAD_DIRECTORY = "hololive.player.lastDownloadDirectory";
 const HOLOLIVE_IMAGE_CACHE_VERSION = 6;
 const HOLOLIVE_CARD_IMAGE_CACHE_VERSION = 2;
 const OPTIMIZED_ICON_SIZE = 128;
@@ -647,6 +649,31 @@ export function installIpcHandlers(context: IpcContext): void {
   handle("updates:installed-release", async () => context.updateService.getInstalledRelease());
 
   handle("updates:installed-release:dismiss", async () => context.updateService.dismissInstalledRelease());
+
+  handle("player:download", async (_event, payload) => {
+    const {videoId, kind, title} = z.object({
+      videoId: z.string().regex(/^[\w-]{11}$/), title: z.string(), kind: z.enum(["mp3", "thumbnail"])
+    }).parse(payload);
+    const extension = kind === "mp3" ? "mp3" : "jpg";
+    const [song] = context.database.listHololiveMusicRows({youtubeVideoIds: [videoId], limit: 1});
+    const fileName = playerDownloadFileName(song, title === videoId ? "Untitled" : title, extension);
+    const previousDirectory = context.database.getSettings()[PLAYER_DOWNLOAD_DIRECTORY];
+    const directory = previousDirectory && path.isAbsolute(previousDirectory) &&
+      (await fs.stat(previousDirectory).catch(() => null))?.isDirectory()
+      ? previousDirectory : app.getPath("downloads");
+    const result = await dialog.showSaveDialog({
+      defaultPath: path.join(directory, fileName),
+      filters: [{name: kind === "mp3" ? "MP3 audio" : "JPEG thumbnail", extensions: [extension]}]
+    });
+    if (result.canceled || !result.filePath) return {saved: false};
+    const root = app.getAppPath();
+    await downloadPlayerMedia(videoId, kind, result.filePath, {
+      downloader: path.join(app.isPackaged ? process.resourcesPath : path.join(root, "data"), "player-tools", "yt-dlp.exe"),
+      encoder: path.join(app.isPackaged ? root + ".unpacked" : root, "node_modules/@ffmpeg-installer/win32-x64/ffmpeg.exe")
+    });
+    context.database.setSetting(PLAYER_DOWNLOAD_DIRECTORY, path.dirname(result.filePath));
+    return {saved: true};
+  });
 
   handle("app:save-image", async (_event, payload) => {
     const input = imageSaveSchema.parse(payload);

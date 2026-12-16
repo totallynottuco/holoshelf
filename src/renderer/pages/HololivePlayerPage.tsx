@@ -1,45 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  DndContext,
-  PointerSensor,
-  closestCenter,
-  useSensor,
-  useSensors,
-  type DragEndEvent
-} from "@dnd-kit/core";
-import {
-  SortableContext,
-  arrayMove,
-  useSortable,
-  verticalListSortingStrategy
-} from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
-import {
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  GripVertical,
-  ListMusic,
-  ListPlus,
-  Pause,
-  Pencil,
-  Play,
-  Plus,
-  Repeat,
-  Repeat1,
-  Save,
-  Search,
-  Shuffle,
-  SkipBack,
-  SkipForward,
-  Trash2,
-  X
+  ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, Download, FileMusic, ImageDown, ListMusic, ListPlus,
+  Maximize2, PanelLeftOpen, Pencil, Play, Plus, Save, Search, Shuffle, SlidersHorizontal, Trash2, X
 } from "lucide-react";
 import type {
   HololiveIdol,
   HololiveMusicLibraryResponse,
   HololiveMusicMarker,
-  HololiveMusicPlayerData,
+  HololiveMusicPlaylist,
   HololiveMusicResolvedItem,
   HololiveMusicRow,
   HololiveMusicTopic
@@ -49,18 +17,16 @@ import { getHololiveCanonicalTalentIdentity, getHololiveCanonicalTalentId } from
 import { api } from "../api";
 import { CompactSelect } from "../components/CompactSelect";
 import { useHololiveActionToast } from "../components/HololiveActionToast";
-import { MusicMarkerIcon, musicMarkerLabel } from "../components/HololiveMusicMarker";
-import { HololiveMusicMarkerMenu } from "../components/HololiveMusicMarkerMenu";
-import {
-  hololiveMusicMetaParts as musicMetaParts,
-  hololiveMusicRowTitle as songTitle,
-  hololiveResolvedItemMeta as itemMeta,
-  hololiveResolvedItemTitle
-} from "../components/HololiveMusicText";
+import { musicMarkerLabel } from "../components/HololiveMusicMarker";
+import { hololiveMusicRowTitle as songTitle, hololiveResolvedItemMeta as itemMeta, hololiveResolvedItemTitle } from "../components/HololiveMusicText";
 import { HololivePlaylistMenu } from "../components/HololivePlaylistMenu";
 import { HololiveViewSwitch } from "../components/HololiveViewSwitch";
 import { useDismissableLayer } from "../lib/useDismissableLayer";
 import { useHololivePlayer } from "../player/HololivePlayerContext";
+import { PlayerTransport, type PlayerLayout } from "../player/PlayerTransport";
+import { PlayerSplit } from "../player/PlayerSplit";
+import { Cover, PlaylistArt, PlayerPopover, SongItemList, SongLabel, TrackButtons, thumbnail } from "../player/PlayerSongs";
+import "./HololivePlayerPage.css";
 
 const LIBRARY_PAGE_SIZE_OPTIONS = [25, 50, 100] as const;
 const LIBRARY_SORT_OPTIONS: Array<{ value: HololiveMusicLibrarySort; label: string }> = [
@@ -95,11 +61,11 @@ export function HololivePlayerPage() {
     state,
     currentItem,
     currentVideoId,
-    playableCount,
+    activePlaylist,
+    nextItem,
     playing,
     loadPlayerData,
     applyPlayerData,
-    updateState,
     playQueueItem,
     loadQueueItem,
     playPlaylistItem,
@@ -107,7 +73,6 @@ export function HololivePlayerPage() {
     playVideoNow,
     queueVideo,
     playVisibleVideos,
-    playNext,
     togglePlayPause
   } = useHololivePlayer();
   const { showToast, showUndoToast } = useHololiveActionToast();
@@ -130,39 +95,44 @@ export function HololivePlayerPage() {
   const [playlistRenameDraft, setPlaylistRenameDraft] = useState("");
   const [savingQueue, setSavingQueue] = useState(false);
   const [queueNameDraft, setQueueNameDraft] = useState("New playlist");
-  const [openMarkerVideoId, setOpenMarkerVideoId] = useState<string | null>(null);
-  const [pendingMarkerVideoId, setPendingMarkerVideoId] = useState<string | null>(null);
-  const [openPlaylistVideoId, setOpenPlaylistVideoId] = useState<string | null>(null);
-  const [pendingPlaylistVideoId, setPendingPlaylistVideoId] = useState<string | null>(null);
-  const [playerMarkerOpen, setPlayerMarkerOpen] = useState(false);
-  const [playerPlaylistOpen, setPlayerPlaylistOpen] = useState(false);
-  const [playerConfirmExclude, setPlayerConfirmExclude] = useState(false);
-  const [pendingPlayerAction, setPendingPlayerAction] = useState<"marker" | "playlist" | null>(null);
   const [bulkPlaylistOpen, setBulkPlaylistOpen] = useState(false);
   const [bulkActionPending, setBulkActionPending] = useState<"play" | "queue" | "playlist" | null>(null);
   const [preferencesLoaded, setPreferencesLoaded] = useState(false);
   const [libraryRefreshVersion, setLibraryRefreshVersion] = useState(0);
   const libraryRequestIdRef = useRef(0);
-  const playerPlaylistMenuRef = useRef<HTMLSpanElement | null>(null);
-  const playerMarkerMenuRef = useRef<HTMLSpanElement | null>(null);
+  const lastPreferences = useRef(new Map<string, string>());
   const talentFilterRef = useRef<HTMLDivElement | null>(null);
   const bulkActionsRef = useRef<HTMLDivElement | null>(null);
+  const [layout, setLayout] = useState<PlayerLayout>("split");
+  const [tab, setTab] = useState<"Library" | "Playlists" | "Queue">("Library");
+  const [filters, setFilters] = useState(false);
+  const [downloads, setDownloads] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const libraryList = useRef<HTMLDivElement>(null);
+  const filterRef = useRef<HTMLDivElement>(null);
+  useDismissableLayer({ enabled: filters, ref: filterRef, onDismiss: () => setFilters(false) });
 
-  useDismissableLayer({
-    enabled: playerPlaylistOpen,
-    ref: playerPlaylistMenuRef,
-    onDismiss: () => setPlayerPlaylistOpen(false)
-  });
-
-  useDismissableLayer({
-    enabled: playerMarkerOpen,
-    ref: playerMarkerMenuRef,
-    onDismiss: () => {
-      setPlayerMarkerOpen(false);
-      setPlayerConfirmExclude(false);
+  useLayoutEffect(() => {
+    window.dispatchEvent(new Event("hololive-player-layout"));
+  }, [layout, currentVideoId]);
+  useEffect(() => {
+    setDownloads(false);
+  }, [currentVideoId, layout]);
+  useEffect(() => {
+    function shortcut(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey ||
+        (event.target instanceof HTMLElement && event.target.closest("input,textarea,select,[contenteditable=true]"))) return;
+      if (event.key === "/") {
+        event.preventDefault();
+        searchRef.current?.focus();
+      } else if (event.key === "Escape" && !document.querySelector(".hs-floating") && !filters) {
+        setLayout("split");
+      }
     }
-  });
-
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [filters]);
   useDismissableLayer({
     enabled: talentFilterOpen,
     ref: talentFilterRef,
@@ -232,6 +202,9 @@ export function HololivePlayerPage() {
   }, []);
 
   function savePlayerPreference(key: string, value: string) {
+    const previous = lastPreferences.current.get(key);
+    lastPreferences.current.set(key, value);
+    if (previous === undefined || previous === value) return;
     void api.invoke("settings:set", { key, value }).catch((error: unknown) => {
       console.error("Failed to save Player preference", error);
     });
@@ -283,9 +256,10 @@ export function HololivePlayerPage() {
     }
 
     savePlayerPreference(PLAYER_SELECTED_PLAYLIST_SETTING_KEY, selectedPlaylistId ?? "");
-  }, [data, preferencesLoaded, selectedPlaylistId]);
+  }, [Boolean(data), preferencesLoaded, selectedPlaylistId]);
 
   useEffect(() => {
+    setLoading(true);
     const requestId = libraryRequestIdRef.current + 1;
     libraryRequestIdRef.current = requestId;
     const timer = window.setTimeout(() => {
@@ -302,10 +276,14 @@ export function HololivePlayerPage() {
         .then((next) => {
           if (libraryRequestIdRef.current === requestId) {
             setLibrary(next);
+            setLoading(false);
+            libraryList.current?.scrollTo(0, 0);
           }
         })
         .catch((error: unknown) => {
           if (libraryRequestIdRef.current === requestId) {
+            setLibrary(null);
+            setLoading(false);
             showToast({
               message: "Could not load music library",
               detail: error instanceof Error ? error.message : "Try again.",
@@ -325,20 +303,6 @@ export function HololivePlayerPage() {
   }, [library]);
 
   useEffect(() => {
-    if (!library) {
-      return;
-    }
-
-    const visibleVideoIds = new Set(library.rows.map((row) => row.youtubeVideoId));
-    if (openMarkerVideoId && !visibleVideoIds.has(openMarkerVideoId)) {
-      setOpenMarkerVideoId(null);
-    }
-    if (openPlaylistVideoId && !visibleVideoIds.has(openPlaylistVideoId)) {
-      setOpenPlaylistVideoId(null);
-    }
-  }, [library, openMarkerVideoId, openPlaylistVideoId]);
-
-  useEffect(() => {
     function handleMusicExcluded(event: Event) {
       const detail = (event as CustomEvent<{ youtubeVideoId?: string }>).detail;
       if (!detail?.youtubeVideoId) {
@@ -354,10 +318,7 @@ export function HololivePlayerPage() {
             }
           : current
       );
-      setOpenMarkerVideoId((current) => (current === detail.youtubeVideoId ? null : current));
-      setOpenPlaylistVideoId((current) => (current === detail.youtubeVideoId ? null : current));
-      setPlayerMarkerOpen(false);
-      setPlayerConfirmExclude(false);
+      refreshLibrary();
     }
 
     window.addEventListener("hololive-music-excluded", handleMusicExcluded);
@@ -463,21 +424,20 @@ export function HololivePlayerPage() {
     });
   }
 
-  async function playLibrarySong(row: HololiveMusicRow) {
-    await playVideoNow(row.youtubeVideoId);
-  }
-
-  async function addToQueue(row: HololiveMusicRow, placement: "now" | "next" | "end") {
-    await queueVideo(row.youtubeVideoId, placement);
-  }
-
-  async function playVisibleLibrarySongs() {
+  async function playVisibleLibrarySongs(shuffle = false) {
     if (visibleLibraryVideoIds.length === 0) {
       return;
     }
 
     setBulkActionPending("play");
     try {
+      // Shuffle only this batch. Never scramble the user's saved queue or playlist.
+      if (shuffle) {
+        for (let i = visibleLibraryVideoIds.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [visibleLibraryVideoIds[i], visibleLibraryVideoIds[j]] = [visibleLibraryVideoIds[j], visibleLibraryVideoIds[i]];
+        }
+      }
       await playVisibleVideos(visibleLibraryVideoIds);
     } finally {
       setBulkActionPending((current) => (current === "play" ? null : current));
@@ -523,129 +483,15 @@ export function HololivePlayerPage() {
     }
   }
 
-  async function setLibraryMarker(row: HololiveMusicRow, marker: HololiveMusicMarker | null) {
-    setPendingMarkerVideoId(row.youtubeVideoId);
-    const favoritesPlaylistMayChange = row.marker === "favorite" || marker === "favorite";
-    try {
-      const response = await api.invoke("hololive:music-marker:set", {
-        youtubeVideoId: row.youtubeVideoId,
-        marker
-      });
-      setLibrary((current) =>
-        current
-          ? {
-              ...current,
-              rows: current.rows.map((candidate) =>
-                candidate.youtubeVideoId === response.youtubeVideoId ||
-                (response.markerKey && candidate.markerKey === response.markerKey)
-                  ? { ...candidate, marker: response.marker }
-                  : candidate
-              )
-            }
-            : current
-      );
-      if (favoritesPlaylistMayChange) {
-        await loadPlayerData();
-      }
-      setOpenMarkerVideoId(null);
-    } catch (error) {
-      console.error(error);
-      showToast({
-        message: "Marker update failed",
-        detail: error instanceof Error ? error.message : "Try again.",
-        tone: "error"
-      });
-    } finally {
-      setPendingMarkerVideoId((current) => (current === row.youtubeVideoId ? null : current));
-    }
-  }
-
-  async function excludeLibrarySong(row: HololiveMusicRow) {
-    setPendingMarkerVideoId(row.youtubeVideoId);
-    try {
-      const response = await api.invoke("hololive:music:exclude", {
-        youtubeVideoId: row.youtubeVideoId,
-        title: songTitle(row),
-        sourceUrl: row.youtubeUrl
-      });
-      window.dispatchEvent(
-        new CustomEvent("hololive-music-excluded", {
-          detail: response.data
-        })
-      );
-      await loadPlayerData();
-      setOpenMarkerVideoId(null);
-      showPlayerUndoToast(response, "Song excluded");
-    } catch (error) {
-      console.error(error);
-      showToast({
-        message: "Exclude failed",
-        detail: error instanceof Error ? error.message : "Try again.",
-        tone: "error"
-      });
-    } finally {
-      setPendingMarkerVideoId((current) => (current === row.youtubeVideoId ? null : current));
-    }
-  }
-
   async function addSongToPlaylist(row: HololiveMusicRow, playlistId: string) {
     const playlist = userPlaylists.find((candidate) => candidate.id === playlistId);
     const alreadyInPlaylist = Boolean(playlist?.items?.some((item) => item.youtubeVideoId === row.youtubeVideoId));
-    setPendingPlaylistVideoId(row.youtubeVideoId);
-    try {
-      await applyPlayerData(
-        () =>
-          api.invoke("hololive:player:playlist-item:add", {
-            playlistId,
-            youtubeVideoId: row.youtubeVideoId
-          }),
-        playlist
-          ? alreadyInPlaylist
-            ? `Removed from ${playlist.name}`
-            : `Added to ${playlist.name}`
-          : "Playlist updated"
-      );
-      setOpenPlaylistVideoId(null);
-    } finally {
-      setPendingPlaylistVideoId((current) => (current === row.youtubeVideoId ? null : current));
-    }
-  }
 
-  async function addCurrentSongToPlaylist(playlistId: string) {
-    if (!currentVideoId) {
-      return;
-    }
-
-    const playlist = userPlaylists.find((candidate) => candidate.id === playlistId);
-    const alreadyInPlaylist = Boolean(playlist?.items?.some((item) => item.youtubeVideoId === currentVideoId));
-    setPendingPlayerAction("playlist");
-    try {
-      await applyPlayerData(
-        () =>
-          api.invoke("hololive:player:playlist-item:add", {
-            playlistId,
-            youtubeVideoId: currentVideoId
-          }),
-        playlist
-          ? alreadyInPlaylist
-            ? `Removed from ${playlist.name}`
-            : `Added to ${playlist.name}`
-          : "Playlist updated"
-      );
-      setPlayerPlaylistOpen(false);
-    } finally {
-      setPendingPlayerAction((current) => (current === "playlist" ? null : current));
-    }
-  }
-
-  async function addResolvedItemToPlaylist(item: HololiveMusicResolvedItem, playlistId: string) {
-    const playlist = userPlaylists.find((candidate) => candidate.id === playlistId);
-    const alreadyInPlaylist = Boolean(playlist?.items?.some((playlistItem) => playlistItem.youtubeVideoId === item.youtubeVideoId));
     await applyPlayerData(
       () =>
         api.invoke("hololive:player:playlist-item:add", {
           playlistId,
-          youtubeVideoId: item.youtubeVideoId
+          youtubeVideoId: row.youtubeVideoId
         }),
       playlist
         ? alreadyInPlaylist
@@ -655,46 +501,7 @@ export function HololivePlayerPage() {
     );
   }
 
-  async function setCurrentSongMarker(marker: HololiveMusicMarker | null) {
-    if (!currentVideoId) {
-      return;
-    }
-
-    setPendingPlayerAction("marker");
-    try {
-      const response = await api.invoke("hololive:music-marker:set", {
-        youtubeVideoId: currentVideoId,
-        marker
-      });
-      setLibrary((current) =>
-        current
-          ? {
-              ...current,
-              rows: current.rows.map((candidate) =>
-                candidate.youtubeVideoId === response.youtubeVideoId ||
-                (response.markerKey && candidate.markerKey === response.markerKey)
-                  ? { ...candidate, marker: response.marker }
-                  : candidate
-              )
-            }
-          : current
-      );
-      await loadPlayerData();
-      showToast({ message: marker ? `${musicMarkerLabel(marker)} saved` : "Marker cleared", tone: "success" });
-      setPlayerMarkerOpen(false);
-    } catch (error) {
-      console.error(error);
-      showToast({
-        message: "Marker update failed",
-        detail: error instanceof Error ? error.message : "Try again.",
-        tone: "error"
-      });
-    } finally {
-      setPendingPlayerAction((current) => (current === "marker" ? null : current));
-    }
-  }
-
-  async function setResolvedItemMarker(item: HololiveMusicResolvedItem, marker: HololiveMusicMarker | null) {
+  async function setMarker(item: HololiveMusicRow, marker: HololiveMusicMarker | null) {
     const response = await api.invoke("hololive:music-marker:set", {
       youtubeVideoId: item.youtubeVideoId,
       marker
@@ -721,44 +528,11 @@ export function HololivePlayerPage() {
     showToast({ message: marker ? `${musicMarkerLabel(marker)} saved` : "Marker cleared", tone: "success" });
   }
 
-  async function excludeCurrentSong() {
-    if (!currentVideoId) {
-      return;
-    }
-
-    setPendingPlayerAction("marker");
-    try {
-      const response = await api.invoke("hololive:music:exclude", {
-        youtubeVideoId: currentVideoId,
-        title: currentItem ? itemTitle(currentItem) : null,
-        sourceUrl: currentItem?.music?.youtubeUrl ?? currentItem?.sourceUrlSnapshot ?? null
-      });
-      window.dispatchEvent(
-        new CustomEvent("hololive-music-excluded", {
-          detail: response.data
-        })
-      );
-      await loadPlayerData();
-      setPlayerMarkerOpen(false);
-      setPlayerConfirmExclude(false);
-      showPlayerUndoToast(response, "Song excluded");
-    } catch (error) {
-      console.error(error);
-      showToast({
-        message: "Exclude failed",
-        detail: error instanceof Error ? error.message : "Try again.",
-        tone: "error"
-      });
-    } finally {
-      setPendingPlayerAction((current) => (current === "marker" ? null : current));
-    }
-  }
-
-  async function excludeResolvedItem(item: HololiveMusicResolvedItem) {
+  async function excludeSong(item: HololiveMusicRow) {
     const response = await api.invoke("hololive:music:exclude", {
       youtubeVideoId: item.youtubeVideoId,
-      title: itemTitle(item),
-      sourceUrl: item.music?.youtubeUrl ?? item.sourceUrlSnapshot ?? null
+      title: songTitle(item),
+      sourceUrl: item.youtubeUrl
     });
     window.dispatchEvent(
       new CustomEvent("hololive-music-excluded", {
@@ -888,600 +662,287 @@ export function HololivePlayerPage() {
     }
   }
 
-  const currentMarker = currentItem?.music?.marker ?? null;
-  const currentMarkerLabel = musicMarkerLabel(currentMarker);
-  const currentTitle = currentItem ? itemTitle(currentItem) : "current song";
+  const [downloading, setDownloading] = useState<"mp3" | "thumbnail" | null>(null);
+  async function download(kind: "mp3" | "thumbnail") {
+    if (!currentVideoId || downloading) return;
+    setDownloading(kind);
+    const title = currentItem?.youtubeVideoId === currentVideoId ? itemTitle(currentItem) : currentVideoId;
+    try {
+      const {saved} = await api.invoke("player:download", {videoId: currentVideoId, title, kind});
+      if (saved) showToast({message: kind === "mp3" ? "MP3 saved" : "Thumbnail saved", detail: title, tone: "success"});
+    } catch (error) {
+      showToast({message: "Download failed", detail: error instanceof Error ? error.message : "Try again.", tone: "error"});
+    } finally { setDownloading(null); }
+  }
+
+
+  const actions = { playlists: userPlaylists, onPlaylistAdd: addSongToPlaylist, onMarkerChange: setMarker, onExclude: excludeSong };
+  const artist = talents.find(t => t.id === currentItem?.music?.idolId);
+  const currentTitle = currentItem ? itemTitle(currentItem) : "Nothing selected";
+  const upcoming = state?.repeatMode === "one" && state.autoplayEnabled ? currentItem : nextItem;
+  const filtered = topicId !== "all" || libraryTalentId !== "all" || libraryCollabScope !== "all" || librarySort !== "newest";
+  const bulkDisabled = loading || !visibleLibraryCount || bulkActionPending !== null;
+
+  function showSource() {
+    if (upcoming && activePlaylist?.items?.some(item => item.id === upcoming.id)) {
+      setTab("Playlists");
+      setExpandedPlaylistId(activePlaylist.id);
+      setSelectedPlaylistId(activePlaylist.id);
+    } else {
+      setTab("Queue");
+    }
+  }
+
+  function playlistControls(playlist: HololiveMusicPlaylist) {
+    const disabled = !playlist.items?.some(item => item.available);
+    return (
+      <div className="hololive-playlist-row-actions">
+        <button type="button" disabled={disabled} onClick={() => void playPlaylistItem(playlist.id)}
+          title="Play playlist" aria-label={"Play " + playlist.name}><Play fill="currentColor" /></button>
+        <button type="button" onClick={() => void shufflePlaylist(playlist)} disabled={disabled}
+          title="Shuffle play" aria-label={"Shuffle play " + playlist.name}><Shuffle /></button>
+        {!playlist.systemId && <>
+          <button type="button" onClick={() => startRenamePlaylist(playlist.id, playlist.name)}
+            title="Rename playlist" aria-label={"Rename " + playlist.name}><Pencil /></button>
+          <button type="button" className="danger" onClick={() => deletePlaylist(playlist.id, playlist.name)}
+            title="Delete playlist" aria-label={"Delete " + playlist.name}><Trash2 /></button>
+        </>}
+      </div>
+    );
+  }
 
   return (
-    <section className="hololive-page hololive-player-page hololive-player-layout" aria-label="Hololive YouTube playlist player">
+    <section className="hololive-page hololive-player-page hololive-player-layout" aria-label="Hololive YouTube playlist player"
+      data-layout={layout} data-playing={playing}>
+      <header className="hs-header">
         <HololiveViewSwitch />
+        <label className="hololive-library-search">
+          <Search size={16} />
+          <input type="search" ref={searchRef} value={query} aria-label="Search songs or artists" placeholder="Search songs or artists"
+            onFocus={() => {
+              setTab("Library");
+              if (layout === "watch") setLayout("split");
+            }}
+            onChange={event => {
+              setQuery(event.target.value);
+              setLibraryPage(0);
+            }} />
+          {!query && <kbd>/</kbd>}
+        </label>
+      </header>
 
-        <section className="hololive-player-grid">
-          <section className="hololive-player-main" aria-label="YouTube player">
-            <div className={`hololive-youtube-frame hololive-youtube-frame-anchor${currentVideoId ? "" : " empty"}`} />
-
+      <PlayerSplit layout={layout}>
+        <section id="hs-video-pane" className="hololive-player-main" aria-label="YouTube player">
+          {currentVideoId && <div className="hs-glow" style={{ backgroundImage: 'url("' + thumbnail(currentVideoId) + '")' }} />}
+          <div className={"hololive-youtube-frame hololive-youtube-frame-anchor" + (currentVideoId ? "" : " empty")} />
+          <div className="hs-details">
             <div className="hololive-now-playing">
-              <span>Now Playing</span>
-              <strong title={currentItem ? itemTitle(currentItem) : undefined}>
-                {currentItem ? itemTitle(currentItem) : "Nothing selected"}
-              </strong>
-              <small>{currentItem ? itemMeta(currentItem) : "Pick a song, queue, or playlist."}</small>
-            </div>
-
-            <div className="hololive-player-controls" aria-label="Playback controls">
-              <button type="button" onClick={() => void playNext(-1)} disabled={playableCount === 0} title="Previous">
-                <SkipBack size={15} />
-              </button>
-              <button
-                className="primary"
-                type="button"
-                onClick={togglePlayPause}
-                disabled={!currentVideoId}
-                title={playing ? "Pause" : "Play"}
-              >
-                {playing ? <Pause size={16} /> : <Play size={16} />}
-              </button>
-              <button type="button" onClick={() => void playNext(1)} disabled={playableCount === 0} title="Next">
-                <SkipForward size={15} />
-              </button>
-              <button
-                type="button"
-                className={state?.shuffleEnabled ? "active" : ""}
-                onClick={() => void updateState({ shuffleEnabled: !state?.shuffleEnabled })}
-                title="Shuffle"
-              >
-                <Shuffle size={15} />
-              </button>
-              <button
-                type="button"
-                className={state?.autoplayEnabled ? "active hololive-autoplay-toggle" : "hololive-autoplay-toggle"}
-                onClick={() => void updateState({ autoplayEnabled: !state?.autoplayEnabled })}
-                title={`Autoplay: ${state?.autoplayEnabled ? "on" : "off"}`}
-              >
-                <span>Auto</span>
-              </button>
-              <button
-                type="button"
-                className={state?.repeatMode !== "off" ? "active" : ""}
-                onClick={() => {
-                  const next = state?.repeatMode === "off" ? "all" : state?.repeatMode === "all" ? "one" : "off";
-                  void updateState({ repeatMode: next });
-                }}
-                title={`Repeat: ${state?.repeatMode ?? "off"}`}
-              >
-                {state?.repeatMode === "one" ? <Repeat1 size={15} /> : <Repeat size={15} />}
-              </button>
-              <span
-                className="hololive-player-control-menu"
-                ref={playerPlaylistMenuRef}
-                onBlur={(event) => {
-                  if (!event.currentTarget.contains(event.relatedTarget)) {
-                    setPlayerPlaylistOpen(false);
-                  }
-                }}
-              >
-                <button
-                  type="button"
-                  disabled={!currentVideoId || userPlaylists.length === 0 || pendingPlayerAction !== null}
-                  aria-expanded={playerPlaylistOpen}
-                  onClick={() => {
-                    setPlayerMarkerOpen(false);
-                    setPlayerPlaylistOpen((current) => !current);
-                  }}
-                  title={userPlaylists.length === 0 ? "Create a playlist first" : "Add current song to playlist"}
-                  aria-label={`Add ${currentTitle} to playlist`}
-                >
-                  <ListMusic size={15} />
-                </button>
-                {playerPlaylistOpen ? (
-                  <HololivePlaylistMenu
-                    ariaLabel={`Choose playlist for ${currentTitle}`}
-                    className="hololive-library-playlist-popover hololive-player-control-popover"
-                    disabled={pendingPlayerAction !== null}
-                    playlists={userPlaylists}
-                    youtubeVideoId={currentVideoId}
-                    onSelect={(playlistId) => void addCurrentSongToPlaylist(playlistId)}
-                  />
-                ) : null}
-              </span>
-              <span
-                className="hololive-player-control-menu"
-                ref={playerMarkerMenuRef}
-                onBlur={(event) => {
-                  if (!event.currentTarget.contains(event.relatedTarget)) {
-                    setPlayerMarkerOpen(false);
-                    setPlayerConfirmExclude(false);
-                  }
-                }}
-              >
-                <button
-                  className={`hololive-player-marker-button ${currentMarker ?? "unmarked"}`}
-                  type="button"
-                  disabled={!currentVideoId || pendingPlayerAction !== null}
-                  aria-expanded={playerMarkerOpen}
-                  onClick={() => {
-                    setPlayerPlaylistOpen(false);
-                    setPlayerConfirmExclude(false);
-                    setPlayerMarkerOpen((current) => !current);
-                  }}
-                  title={`${currentMarkerLabel} marker`}
-                  aria-label={`${currentMarkerLabel} marker for ${currentTitle}`}
-                >
-                  <MusicMarkerIcon marker={currentMarker} size={14} />
-                </button>
-                {playerMarkerOpen ? (
-                  <HololiveMusicMarkerMenu
-                    ariaLabel={`Set marker for ${currentTitle}`}
-                    className="hololive-song-marker-popover hololive-player-control-popover"
-                    confirmAriaLabel={`Confirm exclusion for ${currentTitle}`}
-                    confirmingExclude={playerConfirmExclude}
-                    disabled={pendingPlayerAction !== null}
-                    marker={currentMarker}
-                    onConfirmingExcludeChange={setPlayerConfirmExclude}
-                    onExclude={() => void excludeCurrentSong()}
-                    onSetMarker={(marker) => void setCurrentSongMarker(marker)}
-                  />
-                ) : null}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setSavingQueue((current) => !current);
-                  setQueueNameDraft("New playlist");
-                }}
-                disabled={queue.length === 0}
-                title="Save queue"
-              >
-                <Save size={15} />
-              </button>
-            </div>
-            {savingQueue ? (
-              <form
-                className="hololive-playlist-create-row hololive-queue-save-row"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void saveQueue(queueNameDraft);
-                }}
-              >
-                <input
-                  aria-label="Saved queue playlist name"
-                  value={queueNameDraft}
-                  autoFocus
-                  onChange={(event) => setQueueNameDraft(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Escape") {
-                      setSavingQueue(false);
-                      setQueueNameDraft("New playlist");
-                    }
-                  }}
-                />
-                <button type="submit" disabled={!queueNameDraft.trim()} title="Save queue as playlist">
-                  <Save size={12} />
-                </button>
-                <button
-                  type="button"
-                  title="Cancel queue save"
-                  onClick={() => {
-                    setSavingQueue(false);
-                    setQueueNameDraft("New playlist");
-                  }}
-                >
-                  <X size={12} />
-                </button>
-              </form>
-            ) : null}
-          </section>
-
-          <section className="hololive-player-panel hololive-queue-panel" aria-label="Active queue">
-            <div className="hololive-player-panel-head">
-              <span>Queue</span>
-              <div className="hololive-player-panel-head-actions">
-                <strong>{queue.length}</strong>
-                <button
-                  type="button"
-                  onClick={() => void applyPlayerData(() => api.invoke("hololive:player:queue:clear", null), "Queue cleared")}
-                  disabled={queue.length === 0}
-                  title="Clear queue"
-                  aria-label="Clear queue"
-                >
-                  <Trash2 size={13} />
-                </button>
+              <div className="hs-meta">
+                <strong title={currentTitle}>{currentTitle}</strong>
+                {currentItem && <small title={itemMeta(currentItem)}>
+                  {artist && <img alt="" src={artist.cachedIconUrl || artist.iconUrl} />}
+                  <span>{currentItem.music?.channelName ?? itemMeta(currentItem)}</span>
+                </small>}
               </div>
+              {currentItem?.music && <TrackButtons key={currentVideoId} now row={currentItem.music} actions={actions}>
+                <button type="button" disabled={!!downloading} aria-label="Download" aria-expanded={downloads}
+                  aria-busy={!!downloading} onClick={() => setDownloads(!downloads)}><Download /></button>
+                {downloads && <PlayerPopover onClose={() => setDownloads(false)}>
+                  <button type="button" className="hs-menu-item" onClick={() => {setDownloads(false); void download("mp3");}}>
+                    <FileMusic /> Download MP3
+                  </button>
+                  <button type="button" className="hs-menu-item" onClick={() => {setDownloads(false); void download("thumbnail");}}>
+                    <ImageDown /> Download thumbnail
+                  </button>
+                </PlayerPopover>}
+              </TrackButtons>}
             </div>
-            <SongItemList
-              items={queue}
-              currentItemId={state?.playbackSourceType === "queue" ? state.currentQueueItemId : null}
-              activeVideoId={currentVideoId}
-              emptyText="No queued songs."
-              onSelect={(item) => void loadQueueItem(item.id)}
-              onPlayNow={(item) => void playQueueItem(item.id)}
-              onRemove={(item) => void removeQueueItem(item)}
-              onReorder={(itemIds) => void reorderQueueItems(itemIds)}
-              playlists={userPlaylists}
-              onPlaylistAdd={(item, playlistId) => void addResolvedItemToPlaylist(item, playlistId)}
-              onMarkerChange={(item, marker) => void setResolvedItemMarker(item, marker)}
-              onExclude={(item) => void excludeResolvedItem(item)}
-            />
-          </section>
-
-          <section className="hololive-player-panel hololive-playlist-panel" aria-label="Saved playlists">
-            <div className="hololive-player-panel-head">
-              <span>Playlists</span>
-              <button type="button" onClick={startCreatePlaylist} title="Create playlist">
-                <Plus size={14} />
+            <PlayerTransport layout={layout} onLayout={setLayout} />
+          </div>
+          {layout === "split" && (
+            <div className="hs-upcoming">
+              {upcoming ? (
+                <button className="hs-peek" type="button" onClick={showSource}>
+                  <Cover id={upcoming.youtubeVideoId} />
+                  <span><small>{upcoming === currentItem ? "Repeating" : "Up next"}</small>
+                    <strong>{itemTitle(upcoming)}</strong>
+                    <em>{upcoming.music?.channelName}</em>
+                  </span>
+                </button>
+              ) : <button type="button" className="hs-peek" aria-label="Open playlists"
+                onClick={() => { setTab("Playlists"); setExpandedPlaylistId(null); }}>
+                <ListMusic /><span>Playlists</span>
+              </button>}
+              <button type="button" className="hs-open-queue" onClick={() => setTab("Queue")} aria-label="Open queue">
+                <ListMusic />{queue.length}<ChevronRight />
               </button>
             </div>
-            <div className="hololive-playlist-stack">
-              {creatingPlaylist ? (
-                <form
-                  className="hololive-playlist-create-row"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    void createPlaylist(playlistNameDraft);
-                  }}
-                >
-                  <input
-                    aria-label="New playlist name"
-                    value={playlistNameDraft}
-                    autoFocus
-                    onChange={(event) => setPlaylistNameDraft(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Escape") {
-                        setCreatingPlaylist(false);
-                        setPlaylistNameDraft("");
+          )}
+        </section>
+
+        <section className="hs-browser" hidden={layout === "watch"} aria-label="Music browser">
+          <div className="hs-tabs">
+            {(["Library", "Playlists", "Queue"] as const).map(name => (
+              <button key={name} type="button" aria-label={name} aria-pressed={tab === name}
+                onClick={() => {setTab(name); if (name === "Playlists" && tab === name) setExpandedPlaylistId(null);}}>
+                {name}{name === "Queue" && <span>{queue.length}</span>}
+              </button>
+            ))}
+            <button type="button" aria-label={layout === "split" ? "Expand browser" : "Show video"}
+              onClick={() => setLayout(layout === "split" ? "browse" : "split")}>
+              {layout === "split" ? <Maximize2 /> : <PanelLeftOpen />}
+            </button>
+          </div>
+
+          <section className="hololive-library-panel" aria-label="Music library" hidden={tab !== "Library"}>
+            <div className="hs-actions" ref={bulkActionsRef}>
+              <button className="hs-text primary" type="button" disabled={bulkDisabled}
+                title="Play visible songs from the top" onClick={() => void playVisibleLibrarySongs()}>
+                <Play fill="currentColor" /> Play visible
+              </button>
+              <button className="hs-text" type="button" disabled={bulkDisabled} title="Shuffle visible songs"
+                onClick={() => void playVisibleLibrarySongs(true)}><Shuffle />Shuffle</button>
+              <div className="hs-spacer" />
+              <button type="button" disabled={bulkDisabled} title="Add visible songs to queue"
+                onClick={() => void queueVisibleLibrarySongs()}><ListPlus /></button>
+              <button type="button" aria-expanded={bulkPlaylistOpen} disabled={bulkDisabled || !userPlaylists.length}
+                title={userPlaylists.length ? "Add visible songs to playlist" : "Create a playlist first"}
+                onClick={() => setBulkPlaylistOpen(!bulkPlaylistOpen)}><ListMusic /></button>
+              {bulkPlaylistOpen && <PlayerPopover onClose={() => setBulkPlaylistOpen(false)}>
+                <HololivePlaylistMenu ariaLabel="Choose playlist for visible songs" className="hs-list-picker"
+                  disabled={bulkActionPending !== null} playlists={userPlaylists} onSelect={id => void addVisibleSongsToPlaylist(id)} />
+              </PlayerPopover>}
+              <div ref={filterRef} className="hs-filter">
+                <button type="button" aria-label="Filter and sort" aria-expanded={filters} className={filtered ? "active" : ""}
+                  onClick={() => setFilters(!filters)}><SlidersHorizontal /></button>
+                {filters && <div className="hololive-library-tools">
+                  <CompactSelect<HololiveMusicTopic | "all">
+                    className="hololive-select-wrap hololive-topic-select"
+                    ariaLabel="Song type"
+                    value={topicId}
+                    options={[
+                      { value: "all", label: "All" },
+                      { value: "Original_Song", label: "Originals" },
+                      { value: "Music_Cover", label: "Covers" }
+                    ]}
+                    onChange={(value) => {
+                      setTopicId(value);
+                      setLibraryPage(0);
+                    }}
+                  />
+                  <CompactSelect<HololiveMusicLibrarySort>
+                    className="hololive-select-wrap hololive-sort-select"
+                    ariaLabel="Sort songs"
+                    value={librarySort}
+                    options={LIBRARY_SORT_OPTIONS}
+                    onChange={(value) => {
+                      setLibrarySort(value);
+                      setLibraryPage(0);
+                    }}
+                  />
+                  <div
+                    className={["hololive-talent-filter", talentFilterOpen ? "open" : ""].filter(Boolean).join(" ")}
+                    ref={talentFilterRef}
+                    onBlur={(event) => {
+                      const nextFocus = event.relatedTarget;
+                      if (!(nextFocus instanceof Node) || !event.currentTarget.contains(nextFocus)) {
+                        setTalentFilterOpen(false);
+                        setTalentFilterQuery("");
                       }
                     }}
-                  />
-                  <button type="submit" disabled={!playlistNameDraft.trim()} title="Create new playlist">
-                    <Plus size={12} />
-                  </button>
-                  <button
-                    type="button"
-                    title="Cancel playlist creation"
-                    onClick={() => {
-                      setCreatingPlaylist(false);
-                      setPlaylistNameDraft("");
-                    }}
                   >
-                    <X size={12} />
-                  </button>
-                </form>
-              ) : null}
-              {(data?.playlists ?? []).map((playlist) => {
-                const isSelected = playlist.id === selectedPlaylist?.id;
-                const isExpanded = playlist.id === expandedPlaylistId;
-                const isSystem = Boolean(playlist.systemId);
-
-                return (
-                  <div
-                    key={playlist.id}
-                    className={[
-                      "hololive-playlist-entry",
-                      isSelected ? "active" : "",
-                      isExpanded ? "expanded" : ""
-                    ]
-                      .filter(Boolean)
-                      .join(" ")}
-                  >
-                    <div className="hololive-playlist-row">
-                      {renamingPlaylistId === playlist.id ? (
-                        <form
-                          className="hololive-playlist-toggle hololive-playlist-rename-form"
-                          onSubmit={(event) => {
+                    <input
+                      role="combobox"
+                      aria-label="Talent"
+                      aria-expanded={talentFilterOpen}
+                      aria-controls="hololive-player-talent-filter-listbox"
+                      aria-autocomplete="list"
+                      value={talentFilterOpen ? talentFilterQuery : selectedTalentLabel}
+                      placeholder={selectedTalentLabel}
+                      onFocus={() => {
+                        setTalentFilterOpen(true);
+                        setTalentFilterQuery("");
+                      }}
+                      onChange={(event) => {
+                        setTalentFilterQuery(event.target.value);
+                        setTalentFilterOpen(true);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape") {
+                          event.preventDefault();
+                          setTalentFilterOpen(false);
+                          setTalentFilterQuery("");
+                        } else if (event.key === "Enter") {
+                          const nextTalent = filteredTalentOptions[0];
+                          if (nextTalent) {
                             event.preventDefault();
-                            void renamePlaylist(playlist.id, playlistRenameDraft);
-                          }}
-                        >
-                          {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                          <input
-                            aria-label={`Rename ${playlist.name}`}
-                            value={playlistRenameDraft}
-                            autoFocus
-                            onChange={(event) => setPlaylistRenameDraft(event.target.value)}
-                            onBlur={() => cancelRenamePlaylist()}
-                            onKeyDown={(event) => {
-                              if (event.key === "Escape") {
-                                event.preventDefault();
-                                cancelRenamePlaylist();
-                              }
-                            }}
-                          />
-                          <strong>{playlist.itemCount}</strong>
-                        </form>
-                      ) : (
-                        <button
-                          type="button"
-                          className="hololive-playlist-toggle"
-                          onClick={() => togglePlaylist(playlist.id)}
-                          onDoubleClick={(event) => {
-                            event.stopPropagation();
-                            if (!isSystem) {
-                              startRenamePlaylist(playlist.id, playlist.name);
-                            }
-                          }}
-                          aria-expanded={isExpanded}
-                          title={isSystem ? `${playlist.name} - auto-managed from favorite markers` : `${playlist.name} - double-click to rename`}
-                        >
-                          {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                          <span>{playlist.name}</span>
-                          <strong>{playlist.itemCount}</strong>
-                        </button>
-                      )}
-                      <div className="hololive-playlist-row-actions">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void playPlaylistItem(playlist.id)
+                            selectLibraryTalent(nextTalent.value);
                           }
-                          title="Play playlist"
-                          aria-label={`Play ${playlist.name}`}
-                        >
-                          <Play size={12} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void shufflePlaylist(playlist)}
-                          disabled={!playlist.items?.some(item => item.available)}
-                          title="Shuffle play"
-                          aria-label={`Shuffle play ${playlist.name}`}
-                        >
-                          <Shuffle size={12} />
-                        </button>
-                        {isSystem ? null : (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => startRenamePlaylist(playlist.id, playlist.name)}
-                              title="Rename playlist"
-                              aria-label={`Rename ${playlist.name}`}
-                            >
-                              <Pencil size={12} />
-                            </button>
-                            <button
-                              type="button"
-                              className="danger"
-                              onClick={() => void deletePlaylist(playlist.id, playlist.name)}
-                              title="Delete playlist"
-                              aria-label={`Delete ${playlist.name}`}
-                            >
-                              <Trash2 size={12} />
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                    {isExpanded ? (
-                      <div className="hololive-playlist-body">
-                        <SongItemList
-                          items={playlist.items ?? []}
-                          emptyText="This playlist is empty."
-                          currentItemId={state?.playbackSourceType === "playlist" && state.currentPlaylistId === playlist.id ? state.currentPlaylistItemId : null}
-                          activeVideoId={currentVideoId}
-                          onSelect={(item) => void playPlaylistItem(playlist.id, item.id, false)}
-                          onPlayNow={(item) => void playPlaylistItem(playlist.id, item.id)}
-                          onRemove={(item) => void removePlaylistItem(item)}
-                          onReorder={(itemIds) => void reorderPlaylistItems(playlist.id, itemIds)}
-                          canRemove={!isSystem}
-                          playlists={userPlaylists}
-                          onPlaylistAdd={(item, playlistId) => void addResolvedItemToPlaylist(item, playlistId)}
-                          onMarkerChange={(item, marker) => void setResolvedItemMarker(item, marker)}
-                          onExclude={(item) => void excludeResolvedItem(item)}
-                        />
+                        }
+                      }}
+                      className="hololive-talent-filter-input"
+                    />
+                    <ChevronDown className="hololive-talent-filter-chevron" size={13} aria-hidden="true" />
+                    {talentFilterOpen ? (
+                      <div id="hololive-player-talent-filter-listbox" className="hololive-talent-filter-menu" role="listbox" aria-label="Talent">
+                        {filteredTalentOptions.map((option) => (
+                          <button
+                            type="button"
+                            key={option.value}
+                            role="option"
+                            aria-selected={option.value === libraryTalentId}
+                            className={option.value === libraryTalentId ? "selected" : ""}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => selectLibraryTalent(option.value)}
+                          >
+                            {option.label}
+                          </button>
+                        ))}
+                        {filteredTalentOptions.length === 0 ? <span className="hololive-talent-filter-empty">No talents found</span> : null}
                       </div>
                     ) : null}
                   </div>
-                );
-              })}
-              {data?.playlists.length === 0 ? <p>No saved playlists.</p> : null}
-            </div>
-          </section>
-
-          <section className="hololive-player-panel hololive-library-panel" aria-label="Music library">
-            <div className="hololive-library-tools">
-              <label className="hololive-library-search">
-                <Search size={14} />
-                <input
-                  value={query}
-                  onChange={(event) => {
-                    setQuery(event.target.value);
-                    setLibraryPage(0);
-                  }}
-                  placeholder="Search songs"
-                />
-              </label>
-              <CompactSelect<HololiveMusicTopic | "all">
-                className="hololive-select-wrap hololive-topic-select"
-                ariaLabel="Song type"
-                value={topicId}
-                options={[
-                  { value: "all", label: "All" },
-                  { value: "Original_Song", label: "Originals" },
-                  { value: "Music_Cover", label: "Covers" }
-                ]}
-                onChange={(value) => {
-                  setTopicId(value);
-                  setLibraryPage(0);
-                }}
-              />
-              <CompactSelect<HololiveMusicLibrarySort>
-                className="hololive-select-wrap hololive-sort-select"
-                ariaLabel="Sort songs"
-                value={librarySort}
-                options={LIBRARY_SORT_OPTIONS}
-                onChange={(value) => {
-                  setLibrarySort(value);
-                  setLibraryPage(0);
-                }}
-              />
-              <div
-                className={["hololive-talent-filter", talentFilterOpen ? "open" : ""].filter(Boolean).join(" ")}
-                ref={talentFilterRef}
-                onBlur={(event) => {
-                  const nextFocus = event.relatedTarget;
-                  if (!(nextFocus instanceof Node) || !event.currentTarget.contains(nextFocus)) {
-                    setTalentFilterOpen(false);
-                    setTalentFilterQuery("");
-                  }
-                }}
-              >
-                <input
-                  role="combobox"
-                  aria-label="Talent"
-                  aria-expanded={talentFilterOpen}
-                  aria-controls="hololive-player-talent-filter-listbox"
-                  aria-autocomplete="list"
-                  value={talentFilterOpen ? talentFilterQuery : selectedTalentLabel}
-                  placeholder={selectedTalentLabel}
-                  onFocus={() => {
-                    setTalentFilterOpen(true);
-                    setTalentFilterQuery("");
-                  }}
-                  onChange={(event) => {
-                    setTalentFilterQuery(event.target.value);
-                    setTalentFilterOpen(true);
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === "Escape") {
-                      event.preventDefault();
-                      setTalentFilterOpen(false);
-                      setTalentFilterQuery("");
-                    } else if (event.key === "Enter") {
-                      const nextTalent = filteredTalentOptions[0];
-                      if (nextTalent) {
-                        event.preventDefault();
-                        selectLibraryTalent(nextTalent.value);
-                      }
-                    }
-                  }}
-                  className="hololive-talent-filter-input"
-                />
-                <ChevronDown className="hololive-talent-filter-chevron" size={13} aria-hidden="true" />
-                {talentFilterOpen ? (
-                  <div id="hololive-player-talent-filter-listbox" className="hololive-talent-filter-menu" role="listbox" aria-label="Talent">
-                    {filteredTalentOptions.map((option) => (
-                      <button
-                        type="button"
-                        key={option.value}
-                        role="option"
-                        aria-selected={option.value === libraryTalentId}
-                        className={option.value === libraryTalentId ? "selected" : ""}
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => selectLibraryTalent(option.value)}
-                      >
-                        {option.label}
-                      </button>
-                    ))}
-                    {filteredTalentOptions.length === 0 ? <span className="hololive-talent-filter-empty">No talents found</span> : null}
-                  </div>
-                ) : null}
-              </div>
-              <CompactSelect<HololiveMusicLibraryCollabScope>
-                className="hololive-select-wrap hololive-scope-select"
-                ariaLabel="Collaboration scope"
-                value={libraryCollabScope}
-                options={LIBRARY_SCOPE_OPTIONS}
-                onChange={(value) => {
-                  setLibraryCollabScope(value);
-                  setLibraryPage(0);
-                }}
-              />
-              <div
-                className="hololive-library-bulk-actions"
-                ref={bulkActionsRef}
-                onBlur={(event) => {
-                  if (!event.currentTarget.contains(event.relatedTarget)) {
-                    setBulkPlaylistOpen(false);
-                  }
-                }}
-              >
-                <button
-                  type="button"
-                  disabled={visibleLibraryCount === 0 || bulkActionPending !== null}
-                  onClick={() => void playVisibleLibrarySongs()}
-                  title="Play visible songs from the top"
-                >
-                  <Play size={13} />
-                  <span>{bulkActionPending === "play" ? "Playing" : "Play visible"}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={visibleLibraryCount === 0 || bulkActionPending !== null}
-                  onClick={() => void queueVisibleLibrarySongs()}
-                  title="Add visible songs to queue"
-                >
-                  <ListPlus size={13} />
-                  <span>{bulkActionPending === "queue" ? "Queueing" : "Queue visible"}</span>
-                </button>
-                <span className="hololive-library-bulk-menu">
-                  <button
-                    type="button"
-                    disabled={visibleLibraryCount === 0 || userPlaylists.length === 0 || bulkActionPending !== null}
-                    aria-expanded={bulkPlaylistOpen}
-                    onClick={() => setBulkPlaylistOpen((current) => !current)}
-                    title={userPlaylists.length === 0 ? "Create a playlist first" : "Add visible songs to playlist"}
-                  >
-                    <ListMusic size={13} />
-                    <span>{bulkActionPending === "playlist" ? "Adding" : "Add visible"}</span>
-                  </button>
-                  {bulkPlaylistOpen ? (
-                    <HololivePlaylistMenu
-                      ariaLabel="Choose playlist for visible songs"
-                      className="hololive-library-playlist-popover hololive-library-bulk-popover"
-                      disabled={bulkActionPending !== null}
-                      playlists={userPlaylists}
-                      onSelect={(playlistId) => void addVisibleSongsToPlaylist(playlistId)}
-                    />
-                  ) : null}
-                </span>
+                  <CompactSelect<HololiveMusicLibraryCollabScope>
+                    className="hololive-select-wrap hololive-scope-select"
+                    ariaLabel="Collaboration scope"
+                    value={libraryCollabScope}
+                    options={LIBRARY_SCOPE_OPTIONS}
+                    onChange={(value) => {
+                      setLibraryCollabScope(value);
+                      setLibraryPage(0);
+                    }}
+                  />
+                  <button type="button" className="hs-text" onClick={() => {
+                    setTopicId("all"); setLibrarySort("newest"); setLibraryCollabScope("all"); selectLibraryTalent("all");
+                  }}>Reset</button>
+                </div>}
               </div>
             </div>
-            <div className="hololive-library-list">
-              {visibleLibraryRows.map((row) => {
-                const isActive = row.youtubeVideoId === currentVideoId;
-
+            {filtered && <div className="hs-chips">
+              {topicId !== "all" && <button type="button" onClick={() => {setTopicId("all"); setLibraryPage(0);}}>
+                {topicId === "Original_Song" ? "Originals" : "Covers"} <X /></button>}
+              {libraryTalentId !== "all" && <button type="button" onClick={() => selectLibraryTalent("all")}>{selectedTalentLabel} <X /></button>}
+              {libraryCollabScope === "solo" && <button type="button" onClick={() => {setLibraryCollabScope("all"); setLibraryPage(0);}}>Solo <X /></button>}
+              {librarySort !== "newest" && <button type="button" onClick={() => {setLibrarySort("newest"); setLibraryPage(0);}}>
+                {LIBRARY_SORT_OPTIONS.find(opt => opt.value === librarySort)?.label} <X /></button>}
+            </div>}
+            <div className="hololive-library-list" ref={libraryList} aria-busy={loading}>
+              {visibleLibraryRows.map(row => {
+                const active = row.youtubeVideoId === currentVideoId;
                 return (
-                  <div key={row.youtubeVideoId} className={`hololive-library-row ${isActive ? "playing" : ""}`}>
-                    <div>
-                      <span className="hololive-library-title-line">
-                        <strong title={songTitle(row)}>{songTitle(row)}</strong>
-                        {row.sourceKind === "user" ? <em>Custom</em> : null}
-                      </span>
-                      <SongMetadata music={row} />
-                    </div>
-                    <div className="hololive-library-actions">
-                      <LibraryMarkerControl
-                        row={row}
-                        open={openMarkerVideoId === row.youtubeVideoId}
-                        pending={pendingMarkerVideoId === row.youtubeVideoId}
-                        onToggle={() => {
-                          setOpenPlaylistVideoId(null);
-                          setOpenMarkerVideoId((current) => (current === row.youtubeVideoId ? null : row.youtubeVideoId));
-                        }}
-                        onSetMarker={(marker) => void setLibraryMarker(row, marker)}
-                        onExclude={() => void excludeLibrarySong(row)}
-                      />
-                      <button type="button" onClick={() => void playLibrarySong(row)} title="Play now">
-                        <Play size={13} />
-                      </button>
-                      <button type="button" onClick={() => void addToQueue(row, "end")} title="Add to queue">
-                        <Plus size={13} />
-                      </button>
-                      <LibraryPlaylistMenu
-                        row={row}
-                        playlists={userPlaylists}
-                        open={openPlaylistVideoId === row.youtubeVideoId}
-                        pending={pendingPlaylistVideoId === row.youtubeVideoId}
-                        onToggle={() => {
-                          setOpenMarkerVideoId(null);
-                          setOpenPlaylistVideoId((current) => (current === row.youtubeVideoId ? null : row.youtubeVideoId));
-                        }}
-                        onAdd={(playlistId) => void addSongToPlaylist(row, playlistId)}
-                      />
-                    </div>
+                  <div key={row.youtubeVideoId} className={"hs-track hololive-library-row" + (active ? " playing" : "")}>
+                    <button type="button" title="Play now" className="hs-library-song" aria-label={"Play " + songTitle(row)}
+                      onClick={() => active && state?.playbackSourceType === "library" ? togglePlayPause() : void playVideoNow(row.youtubeVideoId)}>
+                      <Cover id={row.youtubeVideoId} active={active} />
+                      <SongLabel row={row} />
+                    </button>
+                    <TrackButtons row={row} actions={actions} onNext={() => void queueVideo(row.youtubeVideoId, "next")}>
+                      <button type="button" onClick={() => void queueVideo(row.youtubeVideoId, "end")} title="Add to queue"><Plus /></button>
+                    </TrackButtons>
                   </div>
                 );
               })}
-              {library && library.rows.length === 0 ? <p>No songs found.</p> : null}
+              {library && !loading && !visibleLibraryCount && <p>No songs found.</p>}
             </div>
             <div className="hololive-library-footer">
               <div className="hololive-library-range" aria-live="polite">
@@ -1534,463 +995,98 @@ export function HololivePlayerPage() {
               </div>
             </div>
           </section>
+
+          {tab === "Queue" && <section className="hololive-queue-panel" aria-label="Active queue">
+            <div className="hs-actions">
+              <span>{queue.length} {queue.length === 1 ? "song" : "songs"}</span>
+              <div className="hs-spacer" />
+              <button type="button" className="hs-text" disabled={!queue.length} title="Save queue"
+                onClick={() => setSavingQueue(!savingQueue)}><Save /> Save playlist</button>
+              <button type="button" disabled={!queue.length} title="Clear queue" aria-label="Clear queue"
+                onClick={() => void applyPlayerData(() => api.invoke("hololive:player:queue:clear", null), "Queue cleared")}>
+                <Trash2 />
+              </button>
+            </div>
+            {savingQueue && queue.length > 0 && <NameForm label="Saved queue playlist name" submit="Save queue as playlist"
+              value={queueNameDraft} setValue={setQueueNameDraft} save={saveQueue}
+              cancel={() => {setSavingQueue(false); setQueueNameDraft("New playlist");}} />}
+            <SongItemList items={queue} actions={actions}
+              currentItemId={state?.playbackSourceType === "queue" ? state.currentQueueItemId : null}
+              activeVideoId={currentVideoId} emptyText="No queued songs."
+              onSelect={item => void loadQueueItem(item.id)} onPlayNow={item => void playQueueItem(item.id)}
+              onRemove={item => void removeQueueItem(item)} onReorder={ids => void reorderQueueItems(ids)} />
+          </section>}
+
+          {tab === "Playlists" && <section className="hololive-playlist-panel" aria-label="Saved playlists">
+            {!expandedPlaylistId && <div className="hs-actions">
+              <span>{data?.playlists.length ?? 0} playlists</span>
+              <div className="hs-spacer" />
+              <button type="button" className="hs-text" title="Create playlist" onClick={startCreatePlaylist}>
+                <Plus /> New playlist
+              </button>
+            </div>}
+            {creatingPlaylist && <NameForm label="New playlist name" submit="Create new playlist" value={playlistNameDraft}
+              setValue={setPlaylistNameDraft} save={createPlaylist} cancel={() => setCreatingPlaylist(false)} />}
+            <div className={"hololive-playlist-stack" + (expandedPlaylistId ? " detail" : "")}>
+              {data?.playlists.map(playlist => {
+                const expanded = playlist.id === expandedPlaylistId;
+                if (expandedPlaylistId && !expanded) return null;
+                return (
+                  <div key={playlist.id} className={"hololive-playlist-entry" + (expanded ? " expanded" : "") +
+                    (selectedPlaylist?.id === playlist.id ? " active" : "")}>
+                    <div className="hololive-playlist-row">
+                      <button type="button" className="hololive-playlist-toggle" aria-expanded={expanded}
+                        onClick={() => togglePlaylist(playlist.id)}
+                        onDoubleClick={() => { if (!playlist.systemId) startRenamePlaylist(playlist.id, playlist.name); }}>
+                        {expanded ? <ArrowLeft /> : <PlaylistArt playlist={playlist} />}
+                        <span className="hs-song-label">
+                          <span title={playlist.name}>{playlist.name}</span>
+                          <small><strong>{playlist.itemCount}</strong> {playlist.itemCount === 1 ? "song" : "songs"}</small>
+                        </span>
+                      </button>
+                      {playlistControls(playlist)}
+                    </div>
+                    {renamingPlaylistId === playlist.id && <NameForm label={"Rename " + playlist.name}
+                      submit="Save playlist name" value={playlistRenameDraft} setValue={setPlaylistRenameDraft}
+                      save={name => renamePlaylist(playlist.id, name)} cancel={cancelRenamePlaylist} />}
+                    {expanded && <SongItemList items={playlist.items ?? []} actions={actions}
+                      emptyText="This playlist is empty." activeVideoId={currentVideoId}
+                      currentItemId={activePlaylist?.id === playlist.id ? state?.currentPlaylistItemId : null}
+                      onSelect={item => void playPlaylistItem(playlist.id, item.id, false)}
+                      onPlayNow={item => void playPlaylistItem(playlist.id, item.id)}
+                      onRemove={playlist.systemId ? undefined : item => void removePlaylistItem(item)}
+                      onReorder={ids => void reorderPlaylistItems(playlist.id, ids)} />}
+                  </div>
+                );
+              })}
+            </div>
+          </section>}
         </section>
+      </PlayerSplit>
     </section>
   );
 }
 
-interface SongItemListProps {
-  items: HololiveMusicResolvedItem[];
-  currentItemId?: string | null;
-  activeVideoId?: string | null;
-  emptyText: string;
-  onSelect: (item: HololiveMusicResolvedItem) => void;
-  onRemove: (item: HololiveMusicResolvedItem) => void;
-  onReorder: (itemIds: string[]) => void;
-  onPlayNow?: (item: HololiveMusicResolvedItem) => void;
-  canRemove?: boolean;
-  playlists?: HololiveMusicPlayerData["playlists"];
-  onPlaylistAdd?: (item: HololiveMusicResolvedItem, playlistId: string) => void;
-  onMarkerChange?: (item: HololiveMusicResolvedItem, marker: HololiveMusicMarker | null) => void;
-  onExclude?: (item: HololiveMusicResolvedItem) => void;
-}
-
-interface LibraryMarkerControlProps {
-  row: HololiveMusicRow;
-  open: boolean;
-  pending: boolean;
-  onToggle: () => void;
-  onSetMarker: (marker: HololiveMusicMarker | null) => void;
-  onExclude: () => void;
-}
-
-function LibraryMarkerControl({ row, open, pending, onToggle, onSetMarker, onExclude }: LibraryMarkerControlProps) {
-  const [confirmExclude, setConfirmExclude] = useState(false);
-  const menuRef = useRef<HTMLSpanElement | null>(null);
-  const markerLabel = musicMarkerLabel(row.marker);
-
-  useEffect(() => {
-    if (!open) {
-      setConfirmExclude(false);
-    }
-  }, [open]);
-
-  useDismissableLayer({
-    enabled: open,
-    ref: menuRef,
-    onDismiss: () => {
-      setConfirmExclude(false);
-      onToggle();
-    }
-  });
-
-  return (
-    <span
-      className="hololive-library-menu-cell hololive-library-marker-cell"
-      ref={menuRef}
-      onBlur={(event) => {
-        if (open && !event.currentTarget.contains(event.relatedTarget)) {
-          setConfirmExclude(false);
-          onToggle();
-        }
-      }}
-    >
-      <button
-        className={`hololive-song-marker-button ${row.marker ?? "unmarked"}`}
-        type="button"
-        disabled={pending}
-        aria-label={`${markerLabel} marker for ${songTitle(row)}`}
-        aria-expanded={open}
-        title={`${markerLabel} marker`}
-        onClick={(event) => {
-          event.stopPropagation();
-          onToggle();
-        }}
-      >
-        <MusicMarkerIcon marker={row.marker} />
-      </button>
-      {open ? (
-        <HololiveMusicMarkerMenu
-          ariaLabel={`Set marker for ${songTitle(row)}`}
-          className="hololive-song-marker-popover hololive-library-popover"
-          confirmAriaLabel={`Confirm exclusion for ${songTitle(row)}`}
-          confirmingExclude={confirmExclude}
-          disabled={pending}
-          marker={row.marker}
-          onConfirmingExcludeChange={setConfirmExclude}
-          onExclude={onExclude}
-          onSetMarker={onSetMarker}
-        />
-      ) : null}
-    </span>
-  );
-}
-
-interface LibraryPlaylistMenuProps {
-  row: HololiveMusicRow;
-  playlists: HololiveMusicPlayerData["playlists"];
-  open: boolean;
-  pending: boolean;
-  onToggle: () => void;
-  onAdd: (playlistId: string) => void;
-}
-
-function LibraryPlaylistMenu({ row, playlists, open, pending, onToggle, onAdd }: LibraryPlaylistMenuProps) {
-  const menuRef = useRef<HTMLSpanElement | null>(null);
-
-  useDismissableLayer({
-    enabled: open,
-    ref: menuRef,
-    onDismiss: onToggle
-  });
-
-  return (
-    <span
-      className="hololive-library-menu-cell"
-      ref={menuRef}
-      onBlur={(event) => {
-        if (open && !event.currentTarget.contains(event.relatedTarget)) {
-          onToggle();
-        }
-      }}
-    >
-      <button
-        type="button"
-        disabled={pending || playlists.length === 0}
-        aria-expanded={open}
-        onClick={(event) => {
-          event.stopPropagation();
-          onToggle();
-        }}
-        title={playlists.length === 0 ? "Create a playlist first" : "Add to playlist"}
-        aria-label={`Add ${songTitle(row)} to playlist`}
-      >
-        <ListMusic size={13} />
-      </button>
-      {open ? (
-        <HololivePlaylistMenu
-          ariaLabel={`Choose playlist for ${songTitle(row)}`}
-          className="hololive-library-playlist-popover"
-          disabled={pending}
-          emptyText="No playlists yet"
-          playlists={playlists}
-          youtubeVideoId={row.youtubeVideoId}
-          onSelect={onAdd}
-        />
-      ) : null}
-    </span>
-  );
-}
-
-function SongItemList({
-  items,
-  currentItemId,
-  activeVideoId,
-  emptyText,
-  onSelect,
-  onRemove,
-  onReorder,
-  onPlayNow,
-  canRemove = true,
-  playlists = [],
-  onPlaylistAdd,
-  onMarkerChange,
-  onExclude
-}: SongItemListProps) {
-  const sensors = useSensors(
-    useSensor(PointerSensor, {
-      activationConstraint: {
-        distance: 4
-      }
-    })
-  );
-
-  function handleDragEnd(event: DragEndEvent) {
-    const activeId = String(event.active.id);
-    const overId = event.over ? String(event.over.id) : null;
-    if (!overId || activeId === overId) {
-      return;
-    }
-
-    const oldIndex = items.findIndex((item) => item.id === activeId);
-    const newIndex = items.findIndex((item) => item.id === overId);
-    if (oldIndex < 0 || newIndex < 0) {
-      return;
-    }
-
-    const nextItems = arrayMove(items, oldIndex, newIndex);
-    const nextIds = nextItems.map((item) => item.id);
-    if (nextIds.every((id, index) => id === items[index]?.id)) {
-      return;
-    }
-    onReorder(nextIds);
-  }
-
-  if (items.length === 0) {
-    return <p className="hololive-player-empty">{emptyText}</p>;
-  }
-
-  return (
-    <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-      <SortableContext items={items.map((item) => item.id)} strategy={verticalListSortingStrategy}>
-        <ul className="hololive-player-song-list">
-          {items.map((item) => {
-            const active = item.id === currentItemId || item.youtubeVideoId === activeVideoId;
-
-            return (
-              <SortableSongItem
-                key={item.id}
-                item={item}
-                active={active}
-                onSelect={onSelect}
-                onPlayNow={onPlayNow}
-                onRemove={onRemove}
-                canRemove={canRemove}
-                playlists={playlists}
-                onPlaylistAdd={onPlaylistAdd}
-                onMarkerChange={onMarkerChange}
-                onExclude={onExclude}
-              />
-            );
-          })}
-        </ul>
-      </SortableContext>
-    </DndContext>
-  );
-}
-
-interface SortableSongItemProps {
-  item: HololiveMusicResolvedItem;
-  active: boolean;
-  onSelect: (item: HololiveMusicResolvedItem) => void;
-  onRemove: (item: HololiveMusicResolvedItem) => void;
-  onPlayNow?: (item: HololiveMusicResolvedItem) => void;
-  canRemove: boolean;
-  playlists: HololiveMusicPlayerData["playlists"];
-  onPlaylistAdd?: (item: HololiveMusicResolvedItem, playlistId: string) => void;
-  onMarkerChange?: (item: HololiveMusicResolvedItem, marker: HololiveMusicMarker | null) => void;
-  onExclude?: (item: HololiveMusicResolvedItem) => void;
-}
-
-function SortableSongItem({
-  item,
-  active,
-  onSelect,
-  onRemove,
-  onPlayNow,
-  canRemove,
-  playlists,
-  onPlaylistAdd,
-  onMarkerChange,
-  onExclude
-}: SortableSongItemProps) {
-  const [markerOpen, setMarkerOpen] = useState(false);
-  const [playlistOpen, setPlaylistOpen] = useState(false);
-  const [confirmExclude, setConfirmExclude] = useState(false);
-  const [pendingAction, setPendingAction] = useState<"marker" | "playlist" | null>(null);
-  const actionsRef = useRef<HTMLDivElement | null>(null);
-  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({
-    id: item.id
-  });
-  const style = {
-    transform: CSS.Transform.toString(transform),
-    transition
-  };
-  const marker = item.music?.marker ?? null;
-  const markerLabel = musicMarkerLabel(marker);
-  const title = itemTitle(item);
-
-  useDismissableLayer({
-    enabled: markerOpen || playlistOpen,
-    ref: actionsRef,
-    onDismiss: () => {
-      setMarkerOpen(false);
-      setPlaylistOpen(false);
-      setConfirmExclude(false);
-    }
-  });
-
-  async function setMarker(nextMarker: HololiveMusicMarker | null) {
-    if (!onMarkerChange) {
-      return;
-    }
-
-    setPendingAction("marker");
-    try {
-      await onMarkerChange(item, nextMarker);
-      setMarkerOpen(false);
-      setConfirmExclude(false);
-    } finally {
-      setPendingAction((current) => (current === "marker" ? null : current));
-    }
-  }
-
-  async function excludeItem() {
-    if (!onExclude) {
-      return;
-    }
-
-    setPendingAction("marker");
-    try {
-      await onExclude(item);
-      setMarkerOpen(false);
-      setConfirmExclude(false);
-    } finally {
-      setPendingAction((current) => (current === "marker" ? null : current));
-    }
-  }
-
-  async function addToPlaylist(playlistId: string) {
-    if (!onPlaylistAdd) {
-      return;
-    }
-
-    setPendingAction("playlist");
-    try {
-      await onPlaylistAdd(item, playlistId);
-      setPlaylistOpen(false);
-    } finally {
-      setPendingAction((current) => (current === "playlist" ? null : current));
-    }
-  }
-
-  return (
-    <li
-      ref={setNodeRef}
-      className={[active ? "active" : "", isDragging ? "dragging" : ""].filter(Boolean).join(" ")}
-      style={style}
-    >
-      <button
-        ref={setActivatorNodeRef}
-        type="button"
-        className="hololive-song-drag-handle"
-        title="Drag to reorder"
-        aria-label={`Drag ${title} to reorder`}
-        {...attributes}
-        {...listeners}
-      >
-        <GripVertical size={13} strokeWidth={1.8} />
-      </button>
-      <button
-        type="button"
-        className="hololive-player-song-main"
-        onClick={() => item.available && onSelect(item)}
-        disabled={!item.available}
-        title={title}
-      >
-        <span className="hololive-player-song-title-line">
-          <strong>{title}</strong>
-        </span>
-        <SongMetadata music={item.music} unavailableText="Unavailable" />
-      </button>
-      <div
-        className="hololive-player-song-actions"
-        ref={actionsRef}
-        onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget)) {
-            setMarkerOpen(false);
-            setPlaylistOpen(false);
-            setConfirmExclude(false);
-          }
-        }}
-      >
-        {onMarkerChange ? (
-          <span className="hololive-player-row-menu">
-            <button
-              className={`hololive-song-marker-button ${marker ?? "unmarked"}`}
-              type="button"
-              disabled={!item.available || pendingAction !== null}
-              aria-label={`${markerLabel} marker for ${title}`}
-              aria-expanded={markerOpen}
-              title={`${markerLabel} marker`}
-              onClick={(event) => {
-                event.stopPropagation();
-                setPlaylistOpen(false);
-                setConfirmExclude(false);
-                setMarkerOpen((current) => !current);
-              }}
-            >
-              <MusicMarkerIcon marker={marker} />
-            </button>
-            {markerOpen ? (
-              <HololiveMusicMarkerMenu
-                ariaLabel={`Set marker for ${title}`}
-                className="hololive-song-marker-popover hololive-player-row-popover"
-                confirmAriaLabel={`Confirm exclusion for ${title}`}
-                confirmingExclude={confirmExclude}
-                disabled={pendingAction !== null}
-                marker={marker}
-                onConfirmingExcludeChange={setConfirmExclude}
-                onExclude={onExclude ? () => void excludeItem() : undefined}
-                onSetMarker={(nextMarker) => void setMarker(nextMarker)}
-              />
-            ) : null}
-          </span>
-        ) : null}
-        {onPlaylistAdd ? (
-          <span className="hololive-player-row-menu">
-            <button
-              type="button"
-              disabled={!item.available || playlists.length === 0 || pendingAction !== null}
-              aria-expanded={playlistOpen}
-              onClick={(event) => {
-                event.stopPropagation();
-                setMarkerOpen(false);
-                setConfirmExclude(false);
-                setPlaylistOpen((current) => !current);
-              }}
-              title={playlists.length === 0 ? "Create a playlist first" : "Add to playlist"}
-              aria-label={`Add ${title} to playlist`}
-            >
-              <ListMusic size={12} />
-            </button>
-            {playlistOpen ? (
-              <HololivePlaylistMenu
-                ariaLabel={`Choose playlist for ${title}`}
-                className="hololive-library-playlist-popover hololive-player-row-popover"
-                disabled={pendingAction !== null}
-                playlists={playlists}
-                youtubeVideoId={item.youtubeVideoId}
-                onSelect={(playlistId) => void addToPlaylist(playlistId)}
-              />
-            ) : null}
-          </span>
-        ) : null}
-        {onPlayNow ? (
-          <button type="button" onClick={() => item.available && onPlayNow(item)} disabled={!item.available} title="Play now">
-            <Play size={12} />
-          </button>
-        ) : null}
-        {canRemove ? (
-          <button type="button" onClick={() => onRemove(item)} title="Remove">
-            <X size={12} />
-          </button>
-        ) : null}
-      </div>
-    </li>
-  );
-}
-
-function SongMetadata({
-  music,
-  unavailableText
-}: {
-  music: HololiveMusicRow | null | undefined;
-  unavailableText?: string;
+function NameForm({ label, submit, value, setValue, save, cancel }: {
+  label: string;
+  submit: string;
+  value: string;
+  setValue: (value: string) => void;
+  save: (name: string) => Promise<void>;
+  cancel: () => void;
 }) {
-  const parts = musicMetaParts(music);
-  if (!parts) {
-    return <span className="hololive-player-song-meta">{unavailableText ?? ""}</span>;
-  }
-
+  const [pending, setPending] = useState(false);
   return (
-    <span className="hololive-player-song-meta">
-      <span className="hololive-player-song-meta-channel" title={parts.channelName}>
-        {parts.channelName}
-      </span>
-      {parts.date ? <span className="hololive-player-song-meta-piece">{parts.date}</span> : null}
-      {parts.duration ? <span className="hololive-player-song-meta-piece">{parts.duration}</span> : null}
-      {parts.views ? <span className="hololive-player-song-meta-piece">{parts.views}</span> : null}
-    </span>
+    <form className="hololive-playlist-create-row" onSubmit={event => {
+      event.preventDefault();
+      if (pending || !value.trim()) return;
+      setPending(true);
+      void save(value).finally(() => setPending(false));
+    }}>
+      <input autoFocus aria-label={label} value={value} onChange={event => setValue(event.target.value)}
+        onFocus={event => event.target.select()} onKeyDown={event => { if (event.key === "Escape") cancel(); }} />
+      <button type="submit" title={submit} disabled={pending || !value.trim()}><Save /></button>
+      <button type="button" title="Cancel" onClick={cancel}><X /></button>
+    </form>
   );
 }

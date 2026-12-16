@@ -581,6 +581,17 @@ test.beforeEach(async ({ page }) => {
     class MockYouTubePlayer {
       private videoId: string | null;
       private playerState = -1;
+      private position = 12;
+      private volume = 65;
+      private muted = false;
+      getDuration() { return 180; }
+      getCurrentTime() { return this.position; }
+      getVolume() { return this.volume; }
+      isMuted() { return this.muted; }
+      mute() { this.muted = true; }
+      unMute() { this.muted = false; }
+      seekTo(value: number) { this.position = value; this.element.dataset.seek = String(value); }
+      setVolume(value: number) { this.volume = value; this.element.dataset.volume = String(value); }
       private readonly events?: MockYouTubeEvents;
       private readonly element: HTMLElement;
 
@@ -1039,6 +1050,7 @@ test("@smoke creates and plays through a Hololive bracket matchup", async ({ pag
     });
   });
   await page.getByRole("link", { name: "Player" }).click();
+  await page.getByRole("button", { name: "Playlists", exact: true }).click();
   await page.getByTitle("Create playlist").click();
   await page.getByLabel("New playlist name").fill("Arena Picks");
   await page.getByTitle("Create new playlist").click();
@@ -2138,14 +2150,17 @@ test("opens a Hololive idol profile shelf from clicking an idol tile", async ({ 
 
 test("shuffle play starts on a random playlist song and stays in that playlist", async ({ page }) => {
   await page.getByRole("link", { name: "Player" }).click();
+  await page.getByRole("button", { name: "Playlists", exact: true }).click();
   await expect(page.getByRole("button", { name: "Shuffle play Favorites" })).toBeVisible();
   await page.getByTitle("Create playlist").click();
   await page.getByLabel("New playlist name").fill("Mix");
   await page.getByTitle("Create new playlist").click();
   const shuffle = page.getByRole("button", { name: "Shuffle play Mix" });
   await expect(shuffle).toBeDisabled();
+  await page.getByRole("button", { name: "Library", exact: true }).click();
   await page.getByTitle("Add visible songs to playlist").click();
   await page.getByRole("menuitemcheckbox", { name: /Mix/ }).click();
+  await page.getByRole("button", { name: "Playlists", exact: true }).click();
   const songs = page.locator(".hololive-playlist-entry.expanded .hololive-player-song-list li");
   await expect(songs).toHaveCount(5);
   const order = await songs.allTextContents();
@@ -2184,14 +2199,17 @@ test("@smoke uses the Hololive player route with playlists and queue actions", a
   const switchBoxAfter = await page.locator(".hololive-view-switch").boundingBox();
   expect(switchBoxBefore).not.toBeNull();
   expect(switchBoxAfter).not.toBeNull();
-  expect(Math.abs(switchBoxAfter!.x - switchBoxBefore!.x)).toBeLessThanOrEqual(1);
+  expect(switchBoxAfter!.x).toBeLessThan(45);
   expect(Math.abs(switchBoxAfter!.y - switchBoxBefore!.y)).toBeLessThanOrEqual(1);
   await expect(page.locator(".hololive-view-switch")).toHaveCSS("position", "sticky");
   await expect(page.locator(".hololive-youtube-empty")).toContainText("Select a song");
   await expect(page.locator(".hololive-library-row")).toHaveCount(5);
+  await page.getByRole("button", { name: "Playlists", exact: true }).click();
   await expect(page.locator(".hololive-playlist-stack")).toContainText("Favorites");
   await expect(page.locator(".hololive-playlist-panel .hololive-player-song-list li")).toHaveCount(0);
 
+  await page.getByRole("button", { name: "Library", exact: true }).click();
+  await page.getByRole("button", {name: "Filter and sort"}).click();
   await page.getByRole("combobox", { name: "Song type" }).click();
   await page.getByRole("listbox", { name: "Song type" }).getByRole("option", { name: "Originals" }).click();
   await expect(page.getByRole("combobox", { name: "Song type" })).toContainText("Originals");
@@ -2221,6 +2239,7 @@ test("@smoke uses the Hololive player route with playlists and queue actions", a
   await page.getByRole("combobox", { name: "Collaboration scope" }).click();
   await page.getByRole("listbox", { name: "Collaboration scope" }).getByRole("option", { name: "All songs" }).click();
 
+  await page.getByRole("button", {name: "Filter and sort"}).click();
   await page.getByRole("combobox", { name: "Songs per page" }).click();
   await page.getByRole("listbox", { name: "Songs per page" }).getByRole("option", { name: "25" }).click();
   await expect(page.locator(".hololive-library-footer")).toContainText("1-5");
@@ -2228,19 +2247,12 @@ test("@smoke uses the Hololive player route with playlists and queue actions", a
   await expect(page.locator(".hololive-library-page-pill")).toContainText("Page");
 
   const libraryBox = await page.locator(".hololive-library-panel").boundingBox();
-  const queueBox = await page.locator(".hololive-queue-panel").boundingBox();
   const playerBox = await page.locator(".hololive-player-main").boundingBox();
-  const playlistsBox = await page.locator(".hololive-playlist-panel").boundingBox();
-  expect(libraryBox).not.toBeNull();
-  expect(queueBox).not.toBeNull();
-  expect(playerBox).not.toBeNull();
-  expect(playlistsBox).not.toBeNull();
-  expect(libraryBox!.x).toBeLessThan(queueBox!.x);
-  expect(queueBox!.x).toBeLessThan(playerBox!.x);
-  expect(Math.abs(playlistsBox!.x - playerBox!.x)).toBeLessThanOrEqual(1);
-  expect(Math.abs(queueBox!.y - libraryBox!.y)).toBeLessThanOrEqual(1);
-  expect(Math.abs(queueBox!.height - libraryBox!.height)).toBeLessThanOrEqual(2);
-  expect(playlistsBox!.y).toBeGreaterThan(playerBox!.y);
+  expect(playerBox!.x + playerBox!.width).toBeLessThanOrEqual(libraryBox!.x);
+  for (const name of ["Playlists", "Queue", "Library"]) {
+    await page.getByRole("button", { name, exact: true }).click();
+    expect(await page.locator(".hololive-player-main").boundingBox()).toEqual(playerBox);
+  }
   await expect
     .poll(() =>
       page.evaluate(() => {
@@ -2250,40 +2262,51 @@ test("@smoke uses the Hololive player route with playlists and queue actions", a
     )
     .toBeLessThanOrEqual(1);
 
+  await page.getByRole("button", { name: "Playlists", exact: true }).click();
   await page.getByTitle("Create playlist").click();
   await page.getByLabel("New playlist name").fill("Roadtrip");
   await page.getByTitle("Create new playlist").click();
   await expect(page.locator(".hololive-playlist-stack")).toContainText("Roadtrip");
 
-  await page.getByRole("button", { name: "Queue visible" }).click();
+  await page.getByRole("button", { name: "Library", exact: true }).click();
+  await page.getByTitle("Add visible songs to queue").click();
+  await page.getByRole("button", { name: "Queue", exact: true }).click();
   await expect(page.locator(".hololive-queue-panel .hololive-player-song-list li")).toHaveCount(5);
   await page.locator(".hololive-queue-panel").getByTitle("Clear queue").click();
   await expect(page.locator(".hololive-queue-panel .hololive-player-song-list li")).toHaveCount(0);
 
+  await page.getByRole("button", { name: "Library", exact: true }).click();
   const firstSong = page.locator(".hololive-library-row").filter({ hasText: "Tokino Sora Original Song" }).first();
   const secondSong = page.locator(".hololive-library-row").filter({ hasText: "Tokino Sora Cover Song" });
-  await expect(firstSong.getByTitle("Play next")).toHaveCount(0);
+  await expect(firstSong.getByTitle("Add to queue")).toBeEnabled();
   await firstSong.getByTitle("Add to queue").click();
+  await page.getByRole("button", { name: "Queue", exact: true }).click();
   await expect(page.locator(".hololive-queue-panel .hololive-player-song-list li")).toHaveCount(1);
   await expect(page.locator(".hololive-youtube-empty")).toContainText("Select a song");
   await page.locator(".hololive-queue-panel").getByTitle("Clear queue").click();
   await expect(page.locator(".hololive-queue-panel .hololive-player-song-list li")).toHaveCount(0);
+  await page.getByRole("button", { name: "Library", exact: true }).click();
   await firstSong.getByRole("button", { name: /Unmarked marker for Tokino Sora Original Song/ }).click();
   await firstSong.getByRole("menuitemradio", { name: "Favorite" }).click();
   await expect(firstSong.getByRole("button", { name: /Favorite marker for Tokino Sora Original Song/ })).toBeVisible();
   await firstSong.getByRole("button", { name: /Add Tokino Sora Original Song to playlist/ }).click();
   await firstSong.getByRole("menuitemcheckbox", { name: /Roadtrip/ }).click();
   const roadtripPlaylist = page.locator(".hololive-playlist-entry").filter({ hasText: "Roadtrip" });
+  await page.getByRole("button", { name: "Playlists", exact: true }).click();
   await expect(roadtripPlaylist.locator(".hololive-player-song-list li")).toHaveCount(1);
+  await page.getByRole("button", { name: "Library", exact: true }).click();
   await firstSong.getByRole("button", { name: /Add Tokino Sora Original Song to playlist/ }).click();
   const roadtripChoice = firstSong.getByRole("menuitemcheckbox", { name: /Roadtrip/ });
   await expect(roadtripChoice).toHaveAttribute("aria-checked", "true");
   await expect(roadtripChoice.locator(".hololive-playlist-membership.active")).toBeVisible();
   await roadtripChoice.click();
+  await page.getByRole("button", { name: "Playlists", exact: true }).click();
   await expect(roadtripPlaylist.locator(".hololive-player-song-list li")).toHaveCount(0);
   await expect(page.locator(".hololive-action-toast")).toContainText("Removed from Roadtrip");
+  await page.getByRole("button", { name: "Library", exact: true }).click();
   await firstSong.getByRole("button", { name: /Add Tokino Sora Original Song to playlist/ }).click();
   await firstSong.getByRole("menuitemcheckbox", { name: /Roadtrip/ }).click();
+  await page.getByRole("button", { name: "Playlists", exact: true }).click();
   await expect(roadtripPlaylist.locator(".hololive-player-song-list li")).toHaveCount(1);
   await roadtripPlaylist.locator(".hololive-playlist-toggle").click();
   await expect(roadtripPlaylist.locator(".hololive-player-song-list li")).toHaveCount(0);
@@ -2296,6 +2319,7 @@ test("@smoke uses the Hololive player route with playlists and queue actions", a
 
   await roadtripPlaylist.getByTitle("Play playlist").click();
   await expect(page.locator(".hololive-now-playing")).toContainText("Tokino Sora Original Song");
+  await page.getByRole("button", { name: "Queue", exact: true }).click();
   await expect(page.locator(".hololive-queue-panel .hololive-player-song-list li")).toHaveCount(0);
   const playerMain = page.locator(".hololive-player-main");
   await expect(playerMain.getByRole("button", { name: /Add Tokino Sora Original Song to playlist/ })).toBeVisible();
@@ -2304,7 +2328,9 @@ test("@smoke uses the Hololive player route with playlists and queue actions", a
   await playerMain.getByRole("menuitemradio", { name: "Like", exact: true }).click();
   await expect(playerMain.getByRole("button", { name: /Like marker for Tokino Sora Original Song/ })).toBeVisible();
 
+  await page.getByRole("button", { name: "Library", exact: true }).click();
   await firstSong.getByTitle("Add to queue").click();
+  await page.getByRole("button", { name: "Queue", exact: true }).click();
   await expect(page.locator(".hololive-queue-panel .hololive-player-song-list li")).toHaveCount(1);
   const firstQueueRow = page.locator(".hololive-queue-panel .hololive-player-song-list li").first();
   await expect(firstQueueRow.getByRole("button", { name: /Like marker for Tokino Sora Original Song/ })).toBeVisible();
@@ -2321,7 +2347,9 @@ test("@smoke uses the Hololive player route with playlists and queue actions", a
   await autoplayToggle.click();
   await expect(autoplayToggle).toHaveAttribute("title", "Autoplay: on");
 
+  await page.getByRole("button", { name: "Library", exact: true }).click();
   await secondSong.getByTitle("Add to queue").click();
+  await page.getByRole("button", { name: "Queue", exact: true }).click();
   await expect(page.locator(".hololive-queue-panel .hololive-player-song-list li")).toHaveCount(2);
   const queueRows = page.locator(".hololive-queue-panel .hololive-player-song-list li");
   await expect(queueRows.nth(0)).toContainText("Tokino Sora Original Song");
@@ -2335,9 +2363,11 @@ test("@smoke uses the Hololive player route with playlists and queue actions", a
   await expect(page.locator(".hololive-now-playing")).toContainText("Tokino Sora Cover Song");
   await expect(page.locator(".hololive-action-toast")).toContainText("Loaded in player");
 
+  await page.getByRole("button", { name: "Library", exact: true }).click();
   await secondSong.getByTitle("Play now").click();
-  await expect(page.locator(".hololive-action-toast")).toContainText("Playing now");
+  await expect(page.locator(".hs-play")).toHaveAttribute("title", "Pause");
   await expect(page.locator(".hololive-now-playing")).toContainText("Tokino Sora Cover Song");
+  await page.getByRole("button", { name: "Queue", exact: true }).click();
   await expect(page.locator(".hololive-queue-panel .hololive-player-song-list li")).toHaveCount(2);
   await expect(secondSong).toHaveClass(/playing/);
 
@@ -2349,9 +2379,351 @@ test("@smoke uses the Hololive player route with playlists and queue actions", a
     await expect(page.locator(".boot-screen-error")).toHaveCount(0);
   }
 
+  await page.getByRole("button", { name: "Queue", exact: true }).click();
   await page.locator(".hololive-queue-panel").getByTitle("Clear queue").click();
   await expect(page.locator(".hololive-queue-panel .hololive-player-song-list li")).toHaveCount(0);
   await expect(page.locator(".hololive-now-playing")).toContainText("Tokino Sora Cover Song");
+});
+
+test("Player tab highlights stay inside their labels and preserve the selected underline", async ({ page }) => {
+  await page.getByRole("link", { name: "Player" }).click();
+  const tab = (name: string) => page.locator(".hs-tabs").getByRole("button", { name, exact: true });
+  const underline = (button: Locator) => button.evaluate(el => getComputedStyle(el, "::after").backgroundColor);
+  const library = tab("Library");
+  const playlists = tab("Playlists");
+  await expect(library).toHaveAttribute("aria-pressed", "true");
+  const initial = await library.boundingBox();
+  await library.hover();
+  await expect(library).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect.poll(() => underline(library)).toBe("rgb(118, 221, 255)");
+  await playlists.hover();
+  await expect.poll(() => underline(playlists)).toBe("rgba(118, 221, 255, 0.38)");
+  await expect(playlists).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await playlists.click();
+  await page.keyboard.press("Shift+Tab");
+  await expect(library).toBeFocused();
+  await expect.poll(() => underline(playlists)).toBe("rgb(118, 221, 255)");
+  expect(await library.boundingBox()).toEqual(initial);
+});
+
+test("Player divider resizes songs and video without restarting playback", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole("link", { name: "Player" }).click();
+  const divider = page.getByRole("separator", { name: "Player width" });
+  const grid = page.locator(".hololive-player-grid");
+  const deck = page.locator(".hololive-player-main");
+  const browser = page.locator(".hs-browser");
+  const row = page.locator(".hololive-library-row").first();
+  const frame = page.locator(".hololive-persistent-player iframe");
+  const width = (element: Locator) => element.evaluate(el => Math.round(el.getBoundingClientRect().width));
+  await page.getByTitle("Play visible songs from the top").click();
+  await expect(page.locator(".hs-peek strong")).toBeVisible();
+  await expect(frame).toBeVisible();
+  await frame.evaluate(el => el.setAttribute("data-initial", "true"));
+  const initial = await width(deck);
+  const video = await width(frame);
+  const song = await width(row);
+  const handle = await divider.boundingBox();
+  await page.mouse.move(handle!.x + handle!.width / 2, handle!.y + 100);
+  await page.mouse.down();
+  await expect(frame).toHaveCSS("pointer-events", "none");
+  await page.mouse.move(420, handle!.y + 100);
+  await page.mouse.up();
+  await expect(frame).toHaveCSS("pointer-events", "auto");
+  await expect.poll(() => width(deck)).toBeCloseTo(420, -1);
+  await expect.poll(() => width(frame)).toBeLessThan(video - 200);
+  expect(await width(row)).toBeGreaterThan(song + 200);
+  await page.getByRole("button", { name: "Expand browser" }).click();
+  await expect(divider).toHaveCount(0);
+  await page.getByRole("button", { name: "Restore split view" }).click();
+  await expect.poll(() => width(deck)).toBeCloseTo(420, -1);
+  await dragCenterTo(page, divider, grid, { x: 1400, y: 100 });
+  await expect.poll(() => width(browser)).toBe(392);
+  expect(await width(row)).toBeLessThan(song - 100);
+  await expect.poll(() => width(frame)).toBeGreaterThan(video + 100);
+  expect(await deck.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+  await expect(frame).toHaveAttribute("data-initial", "true");
+  await expect(page.getByTitle("Pause", { exact: true })).toBeVisible();
+  await divider.dblclick();
+  await expect.poll(() => width(deck)).toBe(initial);
+  await divider.press("Shift+ArrowLeft");
+  const custom = await width(deck);
+  expect(custom).toBe(initial - 72);
+  await page.reload();
+  await expect.poll(() => width(deck)).toBe(custom);
+  await page.setViewportSize({ width: 1120, height: 760 });
+  await expect.poll(() => width(deck)).toBeCloseTo(custom * 1120 / 1440, -1);
+  for (const key of ["Home", "End"]) {
+    await divider.press(key);
+    await expect.poll(() => width(key === "Home" ? deck : browser)).toBe(key === "Home" ? 400 : 392);
+    const overflow = await page.locator(".hololive-player-main, .hs-center, .hs-volume, .hs-modes, .hs-tabs, .hs-actions, .hololive-library-footer, .hololive-library-row")
+      .evaluateAll(nodes => nodes.filter(n => n.clientWidth && (n.scrollWidth > n.clientWidth + 1 ||
+        n.scrollHeight > n.clientHeight + 1)).map(n => n.className));
+    expect(overflow).toEqual([]);
+  }
+  await divider.press("Enter");
+  await expect(divider).toHaveAttribute("aria-valuenow", "57");
+  await divider.hover();
+  await page.mouse.down();
+  await page.mouse.move(480, 260);
+  await expect(divider).toHaveAttribute("aria-valuenow", "43");
+  await page.keyboard.press("Escape");
+  await expect(divider).toHaveAttribute("aria-valuenow", "57");
+  await page.mouse.up();
+});
+
+test("Docked Player resizes vertically and remembers its own split", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole("link", { name: "Player" }).click();
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const deck = page.locator(".hololive-player-main");
+  const browser = page.locator(".hs-browser");
+  const frame = page.locator(".hololive-persistent-player iframe");
+  const side = page.getByRole("separator", { name: "Player width" });
+  const dock = page.getByRole("separator", { name: "Player height" });
+  const height = (node: Locator) => node.evaluate(el => el.clientHeight);
+  await page.locator(".hololive-library-row").first().getByTitle("Play now").click();
+  await expect(frame).toBeVisible();
+  await frame.evaluate(el => el.setAttribute("data-initial", "true"));
+  await side.press("Shift+ArrowLeft");
+  const width = await deck.evaluate(el => el.clientWidth);
+  await button("Dock player").click();
+  await expect(dock).toHaveAttribute("aria-orientation", "horizontal");
+  await expect(dock).toHaveCSS("cursor", "row-resize");
+  const initial = await height(deck);
+  expect(initial).toBe(92);
+  await expect(frame).toBeHidden();
+  const list = await height(browser);
+  await dock.press("ArrowUp");
+  expect(await height(deck)).toBeGreaterThan(initial);
+  await dock.press("ArrowDown");
+  expect(await height(deck)).toBe(initial);
+  const move = async (delta: number) => {
+    const b = (await dock.boundingBox())!;
+    await page.mouse.move(b.x + 120, b.y + b.height / 2);
+    await page.mouse.down();
+    await expect(frame).toHaveCSS("pointer-events", "none");
+    await page.mouse.move(b.x + 120, b.y + b.height / 2 + delta);
+  };
+  await move(-200);
+  await page.mouse.up();
+  await expect.poll(() => height(deck)).toBe(initial + 200);
+  expect(await height(browser)).toBe(list - 200);
+  await expect(frame).toBeVisible();
+  await expect.poll(() => height(frame)).toBe(initial + 200 - 24);
+  await move(250);
+  await expect.poll(() => height(deck)).toBe(initial);
+  await expect(frame).toBeHidden();
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect.poll(() => height(deck)).toBe(initial + 200);
+  await expect(frame).toBeVisible();
+  await expect(frame).toHaveCSS("pointer-events", "auto");
+  await button("Restore split view").click();
+  expect(await deck.evaluate(el => el.clientWidth)).toBe(width);
+  await button("Expand video").click();
+  await expect(page.getByRole("separator")).toHaveCount(0);
+  await button("Restore split view").click();
+  await expect(frame).toHaveAttribute("data-initial", "true");
+  await expect(button("Pause")).toBeVisible();
+  await page.reload();
+  await button("Expand browser").click();
+  await expect.poll(() => height(deck)).toBe(initial + 200);
+  await dock.dblclick();
+  await expect.poll(() => height(deck)).toBe(initial);
+  for (const [width, height] of [[1120, 760], [1366, 768], [1920, 1080]]) {
+    await page.setViewportSize({ width, height });
+    for (const key of ["End", "Home"]) {
+      await dock.press(key);
+      await expect.poll(() => deck.evaluate((el, compact) => {
+        const video = el.querySelector(".hololive-youtube-frame")!.getBoundingClientRect();
+        const details = el.querySelector(".hs-details")!.getBoundingClientRect();
+        const fits = compact ? el.clientHeight === 92 && !video.height :
+          video.height >= 200 && Math.abs(video.width - video.height * 16 / 9) < 1 && video.right < details.left;
+        return fits && details.bottom <= el.getBoundingClientRect().bottom &&
+          [...el.querySelectorAll(".hs-center, .hs-volume, .hs-modes")].every(c => c.scrollWidth <= c.clientWidth + 1);
+      }, key === "Home")).toBe(true);
+      expect(await browser.evaluate(el => el.clientHeight)).toBeGreaterThanOrEqual(320);
+    }
+  }
+});
+
+test("Compact Player starts and controls songs with the video collapsed", async ({ page }) => {
+  await page.setViewportSize({ width: 1120, height: 760 });
+  await page.getByRole("link", { name: "Player" }).click();
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const dock = page.getByRole("separator", { name: "Player height" });
+  const frame = page.locator(".hololive-persistent-player iframe");
+  const deck = page.locator(".hololive-player-main");
+  const centered = async () => {
+    const delta = await page.locator(".hs-play").evaluate(el => {
+      const b = el.getBoundingClientRect();
+      return Math.abs(b.left + b.width / 2 - window.innerWidth / 2);
+    });
+    expect(delta).toBeLessThan(0.6);
+  };
+  await button("Expand browser").click();
+  await expect(deck).toHaveCSS("height", "92px");
+  await centered();
+  await page.getByTitle("Play visible songs from the top").click();
+  await expect(frame).toBeAttached();
+  await expect(frame).toBeHidden();
+  await expect(button("Pause")).toBeVisible();
+  await button("Pause").click();
+  await button("Play").click();
+  await button("Mute").click();
+  await button("Unmute").click();
+  await page.getByRole("slider", { name: "Seek" }).press("ArrowRight");
+  await expect(page.locator(".hololive-youtube-api-host")).toHaveAttribute("data-seek", "13");
+  await button("Download").click();
+  await expect(button("Download thumbnail")).toBeVisible();
+  await page.keyboard.press("Escape");
+  const song = page.locator(".hs-meta strong");
+  const first = await song.innerText();
+  await page.getByTitle("Next", { exact: true }).click();
+  await expect(song).not.toHaveText(first);
+  await expect(frame).toBeHidden();
+  await expect(button("Pause")).toBeVisible();
+
+  for (const pixels of [48, 92, 120, 150, 223, 224, 240, 275, 290, 340]) {
+    const handle = (await dock.boundingBox())!;
+    await page.mouse.move(handle.x + 90, handle.y + 6);
+    await page.mouse.down();
+    await page.mouse.move(handle.x + 90, 760 - pixels);
+    await page.mouse.up();
+    await expect.poll(() => deck.evaluate(el => el.clientHeight)).toBe(Math.max(92, pixels));
+    await centered();
+    if (pixels < 224) await expect(frame).toBeHidden();
+    else await expect(frame).toBeVisible();
+    const fits = await deck.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      const controls = [...el.querySelectorAll(".hs-details :is(button, input, .hs-meta), .hololive-youtube-frame")]
+        .map(c => c.getBoundingClientRect()).filter(c => c.width);
+      return controls.every((a, i) => a.width && a.height && a.top >= box.top + 5 && a.bottom <= box.bottom &&
+        a.left >= box.left && a.right <= box.right && controls.slice(i + 1).every(b =>
+          a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top));
+    });
+    expect(fits).toBe(true);
+  }
+  await dock.press("Home");
+  await page.reload();
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await button("Dock player").click();
+  await expect(dock).toHaveAttribute("aria-valuetext", "92 pixels");
+  await expect(deck).toHaveCSS("height", "92px");
+  await centered();
+});
+
+test("Widescreen dock clamps older sizes and keeps the seek bar below centered controls", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("hololive.player.dockHeight", "64"));
+  await page.reload();
+  await page.getByRole("link", { name: "Player" }).click();
+  await page.getByRole("button", { name: "Dock player" }).click();
+  const dock = page.getByRole("separator", { name: "Player height" });
+  const deck = page.locator(".hololive-player-main");
+  await expect(deck).toHaveCSS("height", "92px");
+  await page.locator(".hololive-library-row").first().getByTitle("Play now").click();
+  await expect(page.locator(".hs-play")).toHaveAttribute("title", "Pause");
+  for (const width of [1120, 1365, 1440, 1920]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const key of ["Home", "Shift+ArrowUp", "End"]) {
+      await dock.press(key);
+      await expect.poll(() => deck.evaluate(el => {
+        const box = (selector: string) => el.querySelector(selector)!.getBoundingClientRect();
+        const play = box(".hs-play"), seek = box(".hs-progress"), video = box(".hololive-youtube-frame");
+        const center = box(".hs-center"), first = box(".hs-center button:first-child");
+        const last = box(".hs-center button:last-child");
+        return Math.abs(play.left + play.right - innerWidth) <= 1 &&
+          Math.abs(first.left + last.right - innerWidth) <= 1 &&
+          (video.width ? video.right < center.left || video.bottom < center.top :
+            seek.top > center.bottom && Math.abs(seek.left + seek.right - innerWidth) <= 1);
+      })).toBe(true);
+    }
+  }
+  await dock.dblclick();
+  await expect(deck).toHaveCSS("height", "92px");
+});
+
+test("Player layout changes keep the live iframe, transport, search and downloads", async ({ page }) => {
+  await page.getByRole("link", {name: "Player"}).click();
+  const button = (name: string) => page.getByRole("button", {name, exact: true});
+  await page.locator(".hololive-library-row").first().getByTitle("Play now").click();
+  const host = page.locator(".hololive-youtube-api-host");
+  const frame = page.locator(".hololive-persistent-player iframe");
+  await expect(frame).toBeVisible();
+  await frame.evaluate(el => el.setAttribute("data-initial", "true"));
+  const seek = page.getByRole("slider", {name: "Seek"});
+  await expect(seek).toBeEnabled();
+  await seek.press("ArrowRight");
+  await expect(host).toHaveAttribute("data-seek", "13");
+  await page.getByRole("slider", {name: "Volume"}).press("ArrowLeft");
+  await expect(host).toHaveAttribute("data-volume", "64");
+  await button("Mute").click();
+  await button("Unmute").click();
+  await button("Pause").click();
+  await button("Play").click();
+  await button("Download").click();
+  await expect(button("Download MP3")).toBeEnabled();
+  await expect(button("Download thumbnail")).toBeEnabled();
+  await page.keyboard.press("Escape");
+  for (const [width, height] of [[1120,760], [1600,900], [1920,1080]]) {
+    await page.setViewportSize({width, height});
+    for (const action of ["Expand browser", "Expand video", "Restore split view"]) {
+      await button(action).click();
+      await expect(frame).toHaveAttribute("data-initial", "true");
+      await expect(button("Pause")).toBeVisible();
+      if (action === "Expand browser") {
+        await expect(frame).toBeHidden();
+      } else await expect.poll(async () => {
+        const a = await page.locator(".hololive-youtube-frame-anchor").boundingBox();
+        const b = await frame.boundingBox();
+        return !!a && !!b && b.width >= 200 && b.height >= 200 &&
+          Math.abs(a.x-b.x) <= 1 && Math.abs(a.y-b.y) <= 1 && Math.abs(a.width-b.width) <= 1 &&
+          Math.abs(a.height-b.height) <= 1 && b.y+b.height <= height;
+      }).toBe(true);
+      const overflow = await page.locator(".hololive-player-main, .hololive-player-grid, .hololive-player-controls, .hs-tabs, .hs-actions")
+        .evaluateAll(nodes => nodes.filter(node => node.clientWidth && (node.scrollWidth > node.clientWidth+1 ||
+          node.scrollHeight > node.clientHeight+1)).map(node => node.className));
+      expect(overflow).toEqual([]);
+    }
+  }
+  await button("Queue").click();
+  await page.keyboard.press("/");
+  await page.getByRole("searchbox").fill("Tokino Sora Cover Song");
+  await expect(page.locator(".hololive-library-row")).toHaveCount(1);
+  await expect(frame).toHaveAttribute("data-initial", "true");
+});
+
+test("Player queue preview matches shuffle, Play next, repeat and autoplay", async ({page}) => {
+  await page.getByRole("link", {name: "Player"}).click();
+  await page.getByTitle("Play visible songs from the top").click();
+  const current = page.locator(".hs-meta strong");
+  const upcoming = page.locator(".hs-peek strong");
+  const ended = () => page.evaluate(() => (window as typeof window & {__holoshelfYoutubeEmitEnded: () => void}).__holoshelfYoutubeEmitEnded());
+  await expect(upcoming).toBeVisible();
+  await page.getByTitle("Shuffle", {exact: true}).click();
+  await expect(page.getByTitle("Shuffle", {exact:true})).toHaveAttribute("aria-pressed", "true");
+  const next = await upcoming.innerText();
+  await page.getByTitle("Next", {exact:true}).click();
+  await expect(current).toHaveText(next);
+  const pick = page.locator(".hololive-library-row:not(.playing)").first();
+  const title = await pick.locator("strong").innerText();
+  await pick.getByRole("button", {name:/marker for/}).click();
+  await page.getByRole("button", {name:"Play next", exact:true}).click();
+  await expect(upcoming).toHaveText(title);
+  await ended();
+  await expect(current).toHaveText(title);
+  await page.getByTitle("Repeat: off").click();
+  await page.getByTitle("Repeat: all").click();
+  await expect(page.getByTitle("Repeat: one")).toBeVisible();
+  await ended();
+  await expect(page.locator(".hololive-youtube-api-host")).toHaveAttribute("data-seek", "0");
+  await expect(current).toHaveText(title);
+  await page.getByTitle("Autoplay: on").click();
+  await expect(page.getByTitle("Autoplay: off")).toBeVisible();
+  await ended();
+  await expect(page.locator(".hs-play")).toHaveAttribute("title","Play");
+  await expect(current).toHaveText(title);
 });
 
 test("keeps the selected song in the library after YouTube playback errors", async ({ page }) => {
@@ -2373,6 +2745,7 @@ test("keeps the selected song in the library after YouTube playback errors", asy
 
 test("plays a profile song and adds it to a playlist", async ({ page }) => {
   await page.getByRole("link", { name: "Player" }).click();
+  await page.getByRole("button", { name: "Playlists", exact: true }).click();
   await page.getByTitle("Create playlist").click();
   await page.getByLabel("New playlist name").fill("Shelf Picks");
   await page.getByTitle("Create new playlist").click();
@@ -2523,8 +2896,10 @@ test("plays a profile song and adds it to a playlist", async ({ page }) => {
   await page.getByRole("button", { name: "Close profile" }).click();
 
   await page.getByRole("link", { name: "Player" }).click();
+  await page.getByRole("button", { name: "Queue", exact: true }).click();
   await expect(page.locator(".hololive-queue-panel .hololive-player-song-list li")).toHaveCount(0);
   await expect(page.locator(".hololive-now-playing")).toContainText("Tokino Sora Original Song 2");
+  await page.getByRole("button", { name: "Playlists", exact: true }).click();
   const shelfPicks = page.locator(".hololive-playlist-entry").filter({ hasText: "Shelf Picks" });
   await expect(shelfPicks.locator(".hololive-playlist-toggle strong")).toHaveText("2");
   await shelfPicks.locator(".hololive-playlist-toggle").click();

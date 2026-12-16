@@ -576,6 +576,10 @@ export interface IpcChannelMap {
     request: null;
     response: { dismissed: boolean };
   };
+  "player:download": {
+    request: { videoId: string; title: string; kind: "mp3" | "thumbnail" };
+    response: { saved: boolean };
+  };
   "app:save-image": {
     request: ImageSaveRequest;
     response: ImageSaveResponse;
