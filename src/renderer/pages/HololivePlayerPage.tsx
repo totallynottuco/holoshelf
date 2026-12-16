@@ -110,12 +110,29 @@ export function HololivePlayerPage() {
   const [loading, setLoading] = useState(true);
   const searchRef = useRef<HTMLInputElement>(null);
   const libraryList = useRef<HTMLDivElement>(null);
+  const playlistPanel = useRef<HTMLElement>(null);
   const filterRef = useRef<HTMLDivElement>(null);
   useDismissableLayer({ enabled: filters, ref: filterRef, onDismiss: () => setFilters(false) });
 
   useLayoutEffect(() => {
     window.dispatchEvent(new Event("hololive-player-layout"));
   }, [layout, currentVideoId]);
+
+  // Follow only the open playback source. Browsing during a song shouldn't
+  // snap back on pause, marker changes or a refreshed copy of the playlist.
+  const followedItemId = expandedPlaylistId === activePlaylist?.id ? state?.currentPlaylistItemId : null;
+  useLayoutEffect(() => {
+    if (!followedItemId || tab !== "Playlists" || layout === "watch") return;
+    const list = playlistPanel.current?.querySelector(".hololive-player-song-list");
+    const row = list?.querySelector("li.active");
+    if (!list || !row || list.scrollHeight <= list.clientHeight || list.querySelector(".dragging")) return;
+
+    const bounds = list.getBoundingClientRect();
+    const track = row.getBoundingClientRect();
+    const offset = track.top - bounds.top + (track.height - list.clientHeight) / 2;
+    const smooth = Math.abs(offset) < list.clientHeight && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    list.scrollTo({ top: list.scrollTop + offset, behavior: smooth ? "smooth" : "instant" });
+  }, [followedItemId, tab, layout]);
   useEffect(() => {
     setDownloads(false);
   }, [currentVideoId, layout]);
@@ -1017,7 +1034,7 @@ export function HololivePlayerPage() {
               onRemove={item => void removeQueueItem(item)} onReorder={ids => void reorderQueueItems(ids)} />
           </section>}
 
-          {tab === "Playlists" && <section className="hololive-playlist-panel" aria-label="Saved playlists">
+          {tab === "Playlists" && <section ref={playlistPanel} className="hololive-playlist-panel" aria-label="Saved playlists">
             {!expandedPlaylistId && <div className="hs-actions">
               <span>{data?.playlists.length ?? 0} playlists</span>
               <div className="hs-spacer" />

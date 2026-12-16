@@ -2148,6 +2148,69 @@ test("opens a Hololive idol profile shelf from clicking an idol tile", async ({ 
   await expect(page.locator(".hololive-profile-shelf")).toHaveCount(0);
 });
 
+test("the open playlist follows playback without taking over manual scrolling or other playlists", async ({ page }) => {
+  await page.evaluate(async () => {
+    const path = "/src/renderer/apiMock.ts", { api } = await import(path);
+    const youtubeVideoIds = [];
+    for (let i = 0; i < 40; i++) {
+      const youtubeVideoId = "follow" + String(i).padStart(5, "0");
+      await api.invoke("hololive:custom-songs:upsert", {
+        youtubeUrl: youtubeVideoId, title: "Track " + i, publishedAt: "2026-01-01",
+        ownerIdolIds: ["tokino-sora"], topicId: "Original_Song"
+      });
+      youtubeVideoIds.push(youtubeVideoId);
+    }
+    for (const name of ["Listening", "Browsing"]) {
+      const data = await api.invoke("hololive:player:playlist:create", { name });
+      await api.invoke("hololive:player:playlist-items:add", { playlistId: data.playlists.at(-1).id, youtubeVideoIds });
+    }
+    Math.random = () => 0.5;
+  });
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await page.getByRole("link", { name: "Player" }).click();
+  await button("Playlists").click();
+  const toggle = (name: string) => page.locator(".hololive-playlist-toggle").filter({ hasText: name });
+  await toggle("Listening").click();
+  const list = page.locator(".hololive-playlist-entry.expanded .hololive-player-song-list");
+  const scrollTop = () => list.evaluate(el => el.scrollTop);
+  const centered = async (index: number) => {
+    await expect(list.locator("li.active strong")).toHaveText("Track " + index);
+    await expect.poll(() => list.evaluate(el => {
+      const bounds = el.getBoundingClientRect();
+      const row = el.querySelector("li.active")!.getBoundingClientRect();
+      return Math.abs((row.top + row.bottom - bounds.top - bounds.bottom) / 2);
+    })).toBeLessThan(2);
+  };
+  await button("Shuffle play Listening").click();
+  await centered(20);
+  await list.evaluate(el => el.scrollTo(0, 0));
+  await page.locator(".hs-play[title=Pause]").click();
+  await page.locator(".hs-play[title=Play]").click();
+  await expect(page.locator(".hs-play")).toHaveAttribute("title", "Pause");
+  expect(await scrollTop()).toBe(0);
+  await page.getByTitle("Next", { exact: true }).click();
+  await centered(19);
+  await page.getByTitle("Previous", { exact: true }).click();
+  await centered(20);
+  await page.getByTitle("Shuffle", { exact: true }).click();
+  await button("Dock player").click();
+  await list.evaluate(el => el.scrollTo(0, el.scrollHeight));
+  await page.evaluate(() => (window as typeof window & { __holoshelfYoutubeEmitEnded: () => void }).__holoshelfYoutubeEmitEnded());
+  await centered(21);
+  await toggle("Listening").click();
+  await toggle("Browsing").click();
+  await page.getByTitle("Next", { exact: true }).click();
+  await expect(list.locator("li.active strong")).toHaveText("Track 22");
+  expect(await scrollTop()).toBe(0);
+  await toggle("Browsing").click();
+  await toggle("Listening").click();
+  await centered(22);
+  await button("Expand video").click();
+  await page.getByTitle("Next", { exact: true }).click();
+  await button("Restore split view").click();
+  await centered(23);
+});
+
 async function openShuffleMix(page: Page) {
   await page.getByRole("link", { name: "Player" }).click();
   await page.getByRole("button", { name: "Playlists", exact: true }).click();
