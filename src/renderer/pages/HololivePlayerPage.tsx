@@ -103,6 +103,7 @@ export function HololivePlayerPage() {
     playQueueItem,
     loadQueueItem,
     playPlaylistItem,
+    shufflePlaylist,
     playVideoNow,
     queueVideo,
     playVisibleVideos,
@@ -1216,6 +1217,15 @@ export function HololivePlayerPage() {
                           aria-label={`Play ${playlist.name}`}
                         >
                           <Play size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void shufflePlaylist(playlist)}
+                          disabled={!playlist.items?.some(item => item.available)}
+                          title="Shuffle play"
+                          aria-label={`Shuffle play ${playlist.name}`}
+                        >
+                          <Shuffle size={12} />
                         </button>
                         {isSystem ? null : (
                           <>

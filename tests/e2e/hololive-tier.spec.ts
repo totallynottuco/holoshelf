@@ -2136,6 +2136,43 @@ test("opens a Hololive idol profile shelf from clicking an idol tile", async ({ 
   await expect(page.locator(".hololive-profile-shelf")).toHaveCount(0);
 });
 
+test("shuffle play starts on a random playlist song and stays in that playlist", async ({ page }) => {
+  await page.getByRole("link", { name: "Player" }).click();
+  await expect(page.getByRole("button", { name: "Shuffle play Favorites" })).toBeVisible();
+  await page.getByTitle("Create playlist").click();
+  await page.getByLabel("New playlist name").fill("Mix");
+  await page.getByTitle("Create new playlist").click();
+  const shuffle = page.getByRole("button", { name: "Shuffle play Mix" });
+  await expect(shuffle).toBeDisabled();
+  await page.getByTitle("Add visible songs to playlist").click();
+  await page.getByRole("menuitemcheckbox", { name: /Mix/ }).click();
+  const songs = page.locator(".hololive-playlist-entry.expanded .hololive-player-song-list li");
+  await expect(songs).toHaveCount(5);
+  const order = await songs.allTextContents();
+  await page.getByTitle("Autoplay: on").click();
+  await page.getByTitle("Repeat: off").click();
+  await page.getByTitle("Repeat: all").click();
+  await page.evaluate(() => { Math.random = () => 0.99; });
+  await shuffle.click();
+  await expect(songs.last()).toHaveClass(/active/);
+  await expect(page.getByTitle("Shuffle", { exact: true })).toHaveClass(/active/);
+  await expect(page.getByTitle("Autoplay: on")).toBeVisible();
+  await expect(page.getByTitle("Repeat: off")).toBeVisible();
+  await expect(page.locator(".hololive-persistent-player iframe")).toBeVisible();
+  await page.evaluate(() => (window as typeof window & { __holoshelfYoutubeEmitEnded: () => void }).__holoshelfYoutubeEmitEnded());
+  await expect(songs.nth(3)).toHaveClass(/active/);
+  await page.getByTitle("Next", { exact: true }).click();
+  await expect(songs.last()).toHaveClass(/active/);
+  expect(await songs.allTextContents()).toEqual(order);
+  await page.getByRole("link", { name: "Tier List" }).click();
+  const mini = page.locator(".hololive-persistent-player.mini");
+  await expect(mini.getByTitle("Next playlist song")).toBeEnabled();
+  const previous = await mini.locator("iframe").getAttribute("src");
+  await page.evaluate(() => (window as typeof window & { __holoshelfYoutubeEmitEnded: () => void }).__holoshelfYoutubeEmitEnded());
+  await expect(mini.locator("iframe")).not.toHaveAttribute("src", previous!);
+  await expect(mini.getByTitle("Next playlist song")).toBeEnabled();
+});
+
 test("@smoke uses the Hololive player route with playlists and queue actions", async ({ page }) => {
   const switchBoxBefore = await page.locator(".hololive-view-switch").boundingBox();
   await page.getByRole("link", { name: "Player" }).click();
