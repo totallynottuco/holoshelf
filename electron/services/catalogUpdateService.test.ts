@@ -1,4 +1,4 @@
-import {afterEach, beforeAll, describe, expect, it, vi} from "vitest";
+import {afterEach, beforeAll, beforeEach, describe, expect, it, vi} from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -46,9 +46,136 @@ function fixture(next = manifest, body = compressed, appVersion = "1.1.90") {
   const onApplied = vi.fn();
   const fetcher = vi.fn(async (url: unknown) => String(url).endsWith(".json") ? Response.json(next) : new Response(body)) as unknown as typeof fetch;
   const log = vi.fn();
-  const service = new CatalogUpdateService({database, paths, appVersion, fetcher, merge, onApplied, log});
-  return {service, fetcher, merge, onApplied, settings, database, paths, log};
+  const createService = () => new CatalogUpdateService({database, paths, appVersion, fetcher, merge, onApplied, log});
+  return {service: createService(), createService, fetcher, merge, onApplied, settings, database, paths, log};
 }
+
+describe("background catalog delivery", () => {
+  const minute = 60_000;
+  const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+  beforeEach(() => { vi.useFakeTimers({toFake:["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"]}); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("checks a short session and each due interval exactly once without a manual request", async () => {
+    const f = fixture();
+    f.settings["hololive.officialDataVersion"] = version;
+    f.service.start();
+    f.service.start();
+    await tick(2_000);
+    expect(f.fetcher).toHaveBeenCalledTimes(1);
+    await tick(30 * minute - 1);
+    expect(f.fetcher).toHaveBeenCalledTimes(1);
+    await tick(1);
+    expect(f.fetcher).toHaveBeenCalledTimes(2);
+    await tick(30 * minute);
+    expect(f.fetcher).toHaveBeenCalledTimes(3);
+    expect(f.merge).not.toHaveBeenCalled();
+    f.service.stop();
+    await tick(60 * minute);
+    expect(f.fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it("resumes the remaining wait after a restart without resetting the deadline", async () => {
+    const f = fixture();
+    f.settings["hololive.officialDataVersion"] = version;
+    await f.service.checkForUpdates();
+    const lastCheck = path.join(f.paths.dataDirectory, "catalog-updates", "last-check.json");
+    expect(JSON.parse(fs.readFileSync(lastCheck,"utf8"))).toMatchObject({status:"current", version});
+    await tick(28 * minute);
+    const restarted = f.createService();
+    restarted.start();
+    await tick(2 * minute - 1);
+    expect(f.fetcher).toHaveBeenCalledTimes(1);
+    await tick(1);
+    expect(f.fetcher).toHaveBeenCalledTimes(2);
+    restarted.stop();
+  });
+
+  it("recovers from offline startup and a missing publication without a long lockout", async () => {
+    const f = fixture();
+    f.settings["hololive.officialDataVersion"] = version;
+    vi.mocked(f.fetcher).mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(new Response(null, {status:404}));
+    f.service.start();
+    await tick(2_000);
+    await tick(minute - 1);
+    expect(f.fetcher).toHaveBeenCalledTimes(1);
+    await tick(1);
+    expect(f.fetcher).toHaveBeenCalledTimes(2);
+    const lastCheck = path.join(f.paths.dataDirectory, "catalog-updates", "last-check.json");
+    expect(fs.existsSync(lastCheck)).toBe(false);
+    await tick(5 * minute);
+    expect(f.fetcher).toHaveBeenCalledTimes(3);
+    expect(fs.existsSync(lastCheck)).toBe(true);
+    await tick(30 * minute - 1);
+    expect(f.fetcher).toHaveBeenCalledTimes(3);
+    f.service.stop();
+  });
+
+  it("automatically retries an interrupted download and applies the newest catalog once", async () => {
+    const f = fixture();
+    vi.mocked(f.fetcher).mockResolvedValueOnce(Response.json(manifest)).mockRejectedValueOnce(new Error("interrupted"));
+    f.service.start();
+    await tick(2_000);
+    expect(f.fetcher).toHaveBeenCalledTimes(2);
+    expect(f.onApplied).not.toHaveBeenCalled();
+    await tick(minute);
+    await vi.waitFor(() => expect(f.onApplied).toHaveBeenCalledExactlyOnceWith(version), {timeout: 10_000});
+    expect(f.fetcher).toHaveBeenCalledTimes(4);
+    expect(f.merge).toHaveBeenCalledOnce();
+    f.service.stop();
+  }, 15_000);
+
+  it("does not fetch the database when the user opts out during the manifest request", async () => {
+    const f = fixture();
+    vi.mocked(f.fetcher).mockImplementationOnce(async () => {
+      f.settings["hololive.catalogAutoUpdates"] = "false";
+      return Response.json(manifest);
+    });
+    f.service.start();
+    await tick(2_000);
+    await tick(60 * minute);
+    expect(f.fetcher).toHaveBeenCalledOnce();
+    expect(f.merge).not.toHaveBeenCalled();
+    f.service.stop();
+  });
+
+  it("discards legacy attempt timestamps and can retry an interrupted request after restart", async () => {
+    const f = fixture();
+    const cache = path.join(f.paths.dataDirectory, "catalog-updates");
+    fs.mkdirSync(cache);
+    fs.writeFileSync(path.join(cache, "last-check.json"), JSON.stringify({checkedAt: Date.now()}));
+    vi.mocked(f.fetcher).mockRejectedValueOnce(new Error("offline"));
+    const upgraded = f.createService();
+    expect(await upgraded.checkForUpdates()).toBe("failed");
+    upgraded.stop();
+    f.settings["hololive.officialDataVersion"] = version;
+    const restarted = f.createService();
+    restarted.start();
+    await tick(2_000);
+    expect(f.fetcher).toHaveBeenCalledTimes(2);
+    restarted.stop();
+  });
+
+  it("catches up after sleep and respects opt-out, re-enabling and a local refresh", async () => {
+    const f = fixture();
+    f.settings["hololive.officialDataVersion"] = version;
+    f.settings["hololive.catalogAutoUpdates"] = "false";
+    f.service.start();
+    await tick(3_000);
+    expect(f.fetcher).not.toHaveBeenCalled();
+    f.settings["hololive.catalogAutoUpdates"] = "true";
+    f.service.wake();
+    await f.service.withLocalRefresh(async () => { await tick(2_000); });
+    expect(f.fetcher).not.toHaveBeenCalled();
+    await tick(15_000);
+    expect(f.fetcher).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(Date.now() + 3 * 60 * minute);
+    f.service.wake();
+    await tick(2_000);
+    expect(f.fetcher).toHaveBeenCalledTimes(2);
+    f.service.stop();
+  });
+});
 
 describe("silent catalog updates", () => {
   it.each(["1.1.90", "1.1.91", "1.1.92", "1.1.93", "1.1.94", "1.1.95", "1.1.96"])("blocks catalogs requiring date-aware safe replacement on legacy client %s before downloading or merging", async appVersion => {

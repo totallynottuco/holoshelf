@@ -3,7 +3,7 @@ export const CATALOG_MANIFEST_ASSET = "holoshelf-catalog.json";
 // Release-date catalogs require the date-aware app and exact-video exclusion preservation.
 // Publish the compatible app before advancing the silent catalog.
 export const CATALOG_MIN_APP_VERSION = "1.1.97";
-export const CATALOG_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+export const CATALOG_CHECK_INTERVAL_MS = 30 * 60 * 1000;
 export const CATALOG_MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024;
 export const CATALOG_MAX_DATABASE_BYTES = 256 * 1024 * 1024;
 

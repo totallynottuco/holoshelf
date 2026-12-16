@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, protocol, session, shell } from "electron";
+import { app, BrowserWindow, Menu, powerMonitor, protocol, session, shell } from "electron";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -438,6 +438,9 @@ async function createMainWindow(): Promise<void> {
     writeAppLog(`[startup] official data ready in ${Date.now() - mergeStartedAt}ms`);
     await mainWindow.loadURL("app://holoshelf/index.html");
     void updateService.checkForUpdates();
+    const resumeCatalog = () => catalogUpdateService.wake();
+    powerMonitor.on("resume", resumeCatalog);
+    mainWindow.once("closed", () => powerMonitor.off("resume", resumeCatalog));
     catalogUpdateService.start();
   } else {
     await mainWindow.loadURL("http://127.0.0.1:5173");

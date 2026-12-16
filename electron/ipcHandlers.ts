@@ -637,7 +637,9 @@ export function installIpcHandlers(context: IpcContext): void {
 
   handle("settings:set", async (_event, payload) => {
     const input = settingSchema.parse(payload);
-    return context.database.setSetting(input.key, input.value);
+    const settings = context.database.setSetting(input.key, input.value);
+    if (input.key === "hololive.catalogAutoUpdates" && input.value === "true") context.catalogUpdateService?.wake();
+    return settings;
   });
 
   handle("updates:status", async () => context.updateService.getStatus());

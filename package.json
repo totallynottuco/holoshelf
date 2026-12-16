@@ -1,6 +1,6 @@
 {
   "name": "holoshelf",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Windows-only personal Hololive catalog, music, talent, and bracket shelf.",
   "main": "dist-electron/electron/main.js",
   "scripts": {
@@ -110,7 +110,7 @@
       }
     ],
     "releaseInfo": {
-      "releaseNotes": "The redesigned Player lets you drag the divider to resize the video and song list, or switch to a compact bottom bar. Start any playlist on a random song with Shuffle, see what plays next, and save MP3s and thumbnails to your last download folder. This release also improves duplicate detection and keeps songs in your library when embedded playback fails."
+      "releaseNotes": "Holoshelf now checks for new songs and stats shortly after opening and every 30 minutes while running. If a download fails, the app retries automatically. After waking from sleep, it checks whether an update is due. This fixes a timing issue that could delay updates for nearly 12 hours."
     },
     "win": {
       "icon": "ico.ico",

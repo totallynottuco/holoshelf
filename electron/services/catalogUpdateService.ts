@@ -36,29 +36,52 @@ async function readBounded(response: Response, maximum: number): Promise<Buffer>
   return Buffer.concat(chunks);
 }
 
+const RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000, CATALOG_CHECK_INTERVAL_MS];
+
 export class CatalogUpdateService {
-  private initialTimer: ReturnType<typeof setTimeout> | null = null;
-  private interval: ReturnType<typeof setInterval> | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private state: "idle" | "running" | "stopped" = "idle";
+  private nextCheckAt = 0;
+  private failures = 0;
+  private readonly checkedFile: string;
   private pending: Promise<string> | null = null;
   private applying: Promise<unknown> | null = null;
   private localRefreshes = 0;
-  private stopped = false;
 
-  constructor(private readonly options: CatalogUpdateOptions) {}
+  constructor(private readonly options: CatalogUpdateOptions) {
+    this.checkedFile = path.join(options.paths.dataDirectory, "catalog-updates", "last-check.json");
+    try {
+      const last = JSON.parse(fs.readFileSync(this.checkedFile, "utf8"));
+      // Older clients recorded attempts before fetching. Only reuse a confirmed check of this library.
+      if (last.appVersion === options.appVersion && last.version === options.database.getSettings()["hololive.officialDataVersion"] &&
+          Number.isSafeInteger(last.checkedAt) && last.checkedAt <= Date.now()) {
+        this.nextCheckAt = last.checkedAt + CATALOG_CHECK_INTERVAL_MS;
+      }
+    } catch { /* First run or interrupted cache write. */ }
+  }
 
   start(): void {
-    if (this.interval) return;
-    this.stopped = false;
-    this.initialTimer = setTimeout(() => { void this.checkForUpdates(); }, 30_000);
-    this.interval = setInterval(() => { void this.checkForUpdates(); }, CATALOG_CHECK_INTERVAL_MS);
-    this.initialTimer.unref(); this.interval.unref();
+    if (this.state === "running") return;
+    this.state = "running";
+    this.wake();
+  }
+
+  // Re-evaluate the wall clock after sleep, when a timer may still have time remaining.
+  wake(): void {
+    if (!this.pending) this.schedule(2_000);
+  }
+
+  private schedule(delay: number): void {
+    if (this.state !== "running") return;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => { void this.checkForUpdates(); }, delay);
+    this.timer.unref();
   }
 
   stop(): void {
-    this.stopped = true;
-    if (this.initialTimer) clearTimeout(this.initialTimer);
-    if (this.interval) clearInterval(this.interval);
-    this.initialTimer = null; this.interval = null;
+    this.state = "stopped";
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
   }
 
   async withLocalRefresh<T>(work: () => Promise<T>): Promise<T> {
@@ -70,29 +93,56 @@ export class CatalogUpdateService {
     this.pending ??= this.check(force).catch(error => {
       this.options.log?.(`[catalog-update] deferred: ${error instanceof Error ? error.message : String(error)}`);
       return "failed";
+    }).then(status => {
+      this.scheduleNext(status);
+      return status;
     }).finally(() => { this.pending = null; });
     return this.pending;
   }
 
+  private scheduleNext(status: string): void {
+    if (this.state === "stopped" || status === "disabled") return;
+    const now = Date.now();
+    if (status === "current" || status === "merged" || status === "requires-app-update") {
+      this.failures = 0;
+      this.nextCheckAt = now + CATALOG_CHECK_INTERVAL_MS;
+      const {database, appVersion, log} = this.options;
+      try {
+        const version = database.getSettings()["hololive.officialDataVersion"];
+        if (status !== "merged") log?.(`[catalog-update] ${status} local=${version ?? "none"}`);
+        fs.writeFileSync(this.checkedFile, JSON.stringify({checkedAt: now, appVersion, version, status}));
+      } catch { log?.("[catalog-update] could not save last check"); }
+    } else if (status === "busy") {
+      this.schedule(15_000);
+      return;
+    } else if (status !== "recently-checked") {
+      // A failed or interrupted update must never suppress the next startup check.
+      const delay = RETRY_DELAYS_MS[Math.min(this.failures++, RETRY_DELAYS_MS.length - 1)];
+      this.nextCheckAt = now + delay;
+      this.options.log?.(`[catalog-update] ${status}, retry in ${delay / 1000}s`);
+    }
+    this.schedule(Math.max(0, this.nextCheckAt - now));
+  }
+
+  private disabled(): boolean {
+    return this.state === "stopped" || this.options.database.getSettings()["hololive.catalogAutoUpdates"] === "false";
+  }
+
   private async check(force: boolean): Promise<string> {
     const {database, paths} = this.options;
-    if (this.stopped || database.getSettings()["hololive.catalogAutoUpdates"] === "false") return "disabled";
+    if (this.disabled()) return "disabled";
+    const remaining = this.nextCheckAt - Date.now();
+    if (!force && remaining > 0 && remaining <= CATALOG_CHECK_INTERVAL_MS) return "recently-checked";
     if (this.localRefreshes || this.options.canApply?.() === false) return "busy";
-    const cache = path.join(paths.dataDirectory, "catalog-updates");
-    const checkedFile = path.join(cache, "last-check.json");
-    try {
-      const checked = JSON.parse(fs.readFileSync(checkedFile, "utf8"));
-      const elapsed = Date.now() - checked.checkedAt;
-      if (!force && elapsed >= 0 && elapsed < CATALOG_CHECK_INTERVAL_MS) return "recently-checked";
-    } catch { /* First check or interrupted timestamp write. */ }
+    const cache = path.dirname(this.checkedFile);
     const fetcher = this.options.fetcher ?? globalThis.fetch.bind(globalThis);
     const get = (url: string) => fetcher(url, {signal: AbortSignal.timeout(90_000), cache: "no-store"});
     fs.mkdirSync(cache, {recursive: true});
-    fs.writeFileSync(checkedFile, JSON.stringify({checkedAt: Date.now()}));
     const response = await get(`https://github.com/${CATALOG_REPOSITORY}/releases/latest/download/${CATALOG_MANIFEST_ASSET}`);
     if (response.status === 404) return "not-published";
     if (!response.ok) throw new Error(`Catalog manifest HTTP ${response.status}`);
     const manifest = parseCatalogUpdateManifest(JSON.parse((await readBounded(response, 16_384)).toString()));
+    if (this.disabled()) return "disabled";
     if (!appVersionAtLeast(this.options.appVersion, manifest.minAppVersion)) return "requires-app-update";
     if ((database.getSettings()["hololive.officialDataVersion"] ?? "") >= manifest.version) return "current";
     const payload = await get(manifest.database.url);
@@ -102,8 +152,8 @@ export class CatalogUpdateService {
     const bytes = gunzipSync(compressed, {maxOutputLength: manifest.database.uncompressedBytes});
     await validateCatalogDatabase(bytes, manifest);
     // Local API refreshes take precedence. Check again after all async work.
-    if (this.stopped || this.localRefreshes || this.options.canApply?.() === false ||
-        database.getSettings()["hololive.catalogAutoUpdates"] === "false") return "busy";
+    if (this.disabled()) return "disabled";
+    if (this.localRefreshes || this.options.canApply?.() === false) return "busy";
     const stage = fs.mkdtempSync(path.join(cache, "stage-"));
     try {
       fs.writeFileSync(path.join(stage, "holoshelf-template.sqlite"), bytes);
@@ -115,7 +165,7 @@ export class CatalogUpdateService {
         this.options.log?.(`[catalog-update] applied ${manifest.version}`);
         this.options.onApplied?.(manifest.version);
       }
-      return result.status;
+      return result.reason === "current-version" ? "current" : result.status;
     } finally {
       this.applying = null;
       // Only the freshly created child of our cache directory is removed.
