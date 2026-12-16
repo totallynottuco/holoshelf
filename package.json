@@ -1,6 +1,6 @@
 {
   "name": "holoshelf",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Windows-only personal Hololive catalog, music, talent, and bracket shelf.",
   "main": "dist-electron/electron/main.js",
   "scripts": {
@@ -110,7 +110,7 @@
       }
     ],
     "releaseInfo": {
-      "releaseNotes": "The music catalog now consolidates matching music-show uploads, performance videos, and repeat live presentations under the preferred artist release. Silent catalog updates carry the replacement video for saved songs and playlists."
+      "releaseNotes": "The redesigned Player lets you drag the divider to resize the video and song list, or switch to a compact bottom bar. Start any playlist on a random song with Shuffle, see what plays next, and save MP3s and thumbnails to your last download folder. This release also improves duplicate detection and keeps songs in your library when embedded playback fails."
     },
     "win": {
       "icon": "ico.ico",
