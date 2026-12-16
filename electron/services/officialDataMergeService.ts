@@ -21,7 +21,7 @@ interface SeedRow {
 type MissingMusicRow = Record<string, unknown> & {
   youtube_video_id: string;
   item_id: string;
-  canonical_performance_key: string | null;
+  availability_deferred: number;
 };
 
 export interface OfficialDataMergeResult {
@@ -283,69 +283,6 @@ function copyMissingDirectoryEntries(sourceDirectory: string, targetDirectory: s
   return copied;
 }
 
-function count(database: DatabaseService, sql: string, params: unknown[] = []): number {
-  return Number(database.select<{ count: number }>(sql, params)[0]?.count ?? 0);
-}
-
-function hasUserOwnedMusicReferences(database: DatabaseService, row: MissingMusicRow): boolean {
-  const videoId = row.youtube_video_id;
-  const itemId = row.item_id;
-  const markerKeys = [`video:${videoId}`, row.canonical_performance_key?.trim() ?? ""].filter(Boolean);
-
-  if (
-    markerKeys.length > 0 &&
-    count(
-      database,
-      `SELECT COUNT(*) AS count
-       FROM hololive_music_marker_keys
-       WHERE marker_key IN (${placeholders(markerKeys.length)})`,
-      markerKeys
-    ) > 0
-  ) {
-    return true;
-  }
-
-  const videoReferenceQueries: Array<[string, unknown[]]> = [
-    ["SELECT COUNT(*) AS count FROM hololive_music_exclusions WHERE youtube_video_id = ?", [videoId]],
-    ["SELECT COUNT(*) AS count FROM hololive_music_playlist_items WHERE youtube_video_id = ?", [videoId]],
-    ["SELECT COUNT(*) AS count FROM hololive_music_queue_items WHERE youtube_video_id = ?", [videoId]],
-    ["SELECT COUNT(*) AS count FROM hololive_music_player_state WHERE current_youtube_video_id = ?", [videoId]],
-    ["SELECT COUNT(*) AS count FROM hololive_bracket_entries WHERE youtube_video_id = ?", [videoId]],
-    ["SELECT COUNT(*) AS count FROM hololive_bracket_archive_entries WHERE youtube_video_id = ?", [videoId]],
-    [
-      `SELECT COUNT(*) AS count
-       FROM hololive_bracket_archive_matches
-       WHERE entry_a_youtube_video_id = ?
-          OR entry_b_youtube_video_id = ?
-          OR winner_youtube_video_id = ?
-          OR loser_youtube_video_id = ?`,
-      [videoId, videoId, videoId, videoId]
-    ]
-  ];
-
-  if (videoReferenceQueries.some(([sql, params]) => count(database, sql, params) > 0)) {
-    return true;
-  }
-
-  return (
-    count(
-      database,
-      `SELECT COUNT(*) AS count
-       FROM tracked_entries
-       WHERE item_id = ?
-         AND (
-           status != 'planned'
-           OR rating IS NOT NULL
-           OR NULLIF(TRIM(COALESCE(notes, '')), '') IS NOT NULL
-           OR started_at IS NOT NULL
-           OR completed_at IS NOT NULL
-         )`,
-      [itemId]
-    ) > 0 ||
-    count(database, "SELECT COUNT(*) AS count FROM list_items WHERE item_id = ?", [itemId]) > 0
-  );
-}
-
 function deleteOfficialMusicRow(database: DatabaseService, row: MissingMusicRow): void {
   const videoId = row.youtube_video_id.trim();
   const itemIds = [
@@ -390,7 +327,7 @@ function pruneMissingOfficialMusicRows(
   officialYoutubeVideoIds: Set<string>
 ): Pick<OfficialDataMergeResult, "prunedMissingRows" | "preservedMissingRows"> {
   const rows = database.select<MissingMusicRow>(
-    `SELECT v.youtube_video_id, v.item_id, v.canonical_performance_key,
+    `SELECT v.youtube_video_id, v.item_id,
             EXISTS (SELECT 1 FROM settings s WHERE s.key = ? || v.youtube_video_id) AS availability_deferred
      FROM hololive_music_videos v
      WHERE COALESCE(v.source_kind, 'official') = 'official'
@@ -406,7 +343,7 @@ function pruneMissingOfficialMusicRows(
   let preservedMissingRows = 0;
 
   for (const row of missingRows) {
-    if (row.availability_deferred === 1 || hasUserOwnedMusicReferences(database, row)) {
+    if (row.availability_deferred === 1 || database.hasHololiveMusicPersonalReferences(row.youtube_video_id)) {
       deactivateOfficialMusicRow(database, row);
       preservedMissingRows += 1;
       continue;

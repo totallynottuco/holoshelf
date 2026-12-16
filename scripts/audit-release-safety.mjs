@@ -117,6 +117,9 @@ function assertEmptyTable(database, tableName) {
 }
 
 function auditSeedDatabase(database) {
+  if (scalar(database, "SELECT EXISTS (SELECT 1 FROM pragma_foreign_key_check)")) {
+    fail("seed contains orphaned records");
+  }
   if (!tableExists(database, "settings")) {
     fail("seed database is missing settings table");
   }

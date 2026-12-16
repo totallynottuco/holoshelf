@@ -374,6 +374,26 @@ const OFFICIAL_ROSTER_CLASSIFICATION_FINGERPRINT = createHash("sha256")
   .digest("hex");
 const STARTUP_MAINTENANCE_FINGERPRINT_SETTING = "internal.startupMaintenanceFingerprint";
 
+// Shared by bulk refreshes, rejected-video cleanup and catalog merges. Older saves
+// can contain stray entries after a bracket was deleted. Only its parent proves membership.
+const MUSIC_PERSONAL_REFERENCES_SQL = `
+  EXISTS (SELECT 1 FROM hololive_music_marker_keys m
+          WHERE m.marker_key = 'video:' || v.youtube_video_id OR m.marker_key = NULLIF(TRIM(v.canonical_performance_key), ''))
+  OR EXISTS (SELECT 1 FROM hololive_music_exclusions e WHERE e.youtube_video_id = v.youtube_video_id)
+  OR EXISTS (SELECT 1 FROM hololive_music_playlist_items p WHERE p.youtube_video_id = v.youtube_video_id)
+  OR EXISTS (SELECT 1 FROM hololive_music_queue_items q WHERE q.youtube_video_id = v.youtube_video_id)
+  OR EXISTS (SELECT 1 FROM hololive_music_player_state p WHERE p.current_youtube_video_id = v.youtube_video_id)
+  OR EXISTS (SELECT 1 FROM hololive_bracket_entries e JOIN hololive_brackets b ON b.id = e.bracket_id
+             WHERE e.youtube_video_id = v.youtube_video_id)
+  OR EXISTS (SELECT 1 FROM hololive_bracket_archive_entries b WHERE b.youtube_video_id = v.youtube_video_id)
+  OR EXISTS (SELECT 1 FROM hololive_bracket_archive_matches b
+             WHERE b.entry_a_youtube_video_id = v.youtube_video_id OR b.entry_b_youtube_video_id = v.youtube_video_id
+                OR b.winner_youtube_video_id = v.youtube_video_id OR b.loser_youtube_video_id = v.youtube_video_id)
+  OR EXISTS (SELECT 1 FROM tracked_entries t WHERE t.item_id = v.item_id AND (
+             t.status != 'planned' OR t.rating IS NOT NULL OR NULLIF(TRIM(COALESCE(t.notes, '')), '') IS NOT NULL
+             OR t.started_at IS NOT NULL OR t.completed_at IS NOT NULL))
+  OR EXISTS (SELECT 1 FROM list_items l WHERE l.item_id = v.item_id)`;
+
 const MIGRATIONS = [
   {
     version: 1,
@@ -1550,7 +1570,7 @@ export class DatabaseService {
   getStats(): AppStats {
     return {
       catalogItems: this.scalarCount("SELECT COUNT(*) FROM catalog_items"),
-      trackedEntries: this.scalarCount("SELECT COUNT(*) FROM tracked_entries"),
+      trackedEntries: this.scalarCount("SELECT COUNT(*) FROM tracked_entries t JOIN catalog_items c ON c.id = t.item_id"),
       fetchJobsQueued: this.scalarCount("SELECT COUNT(*) FROM fetch_jobs WHERE status = 'queued'"),
       coversCached: this.scalarCount("SELECT COUNT(*) FROM covers")
     };
@@ -2231,23 +2251,7 @@ export class DatabaseService {
   clearHolodexMusicData(preserveVideoIds: string[] = []): void {
     const personalIds = this.select<{ youtube_video_id: string }>(
       `SELECT v.youtube_video_id FROM hololive_music_videos v
-       WHERE COALESCE(v.source_kind, 'official') != 'user' AND (
-         EXISTS (SELECT 1 FROM hololive_music_marker_keys m
-                 WHERE m.marker_key = 'video:' || v.youtube_video_id OR m.marker_key = NULLIF(v.canonical_performance_key, ''))
-         OR EXISTS (SELECT 1 FROM hololive_music_exclusions e WHERE e.youtube_video_id = v.youtube_video_id)
-         OR EXISTS (SELECT 1 FROM hololive_music_playlist_items p WHERE p.youtube_video_id = v.youtube_video_id)
-         OR EXISTS (SELECT 1 FROM hololive_music_queue_items q WHERE q.youtube_video_id = v.youtube_video_id)
-         OR EXISTS (SELECT 1 FROM hololive_music_player_state p WHERE p.current_youtube_video_id = v.youtube_video_id)
-         OR EXISTS (SELECT 1 FROM hololive_bracket_entries b WHERE b.youtube_video_id = v.youtube_video_id)
-         OR EXISTS (SELECT 1 FROM hololive_bracket_archive_entries b WHERE b.youtube_video_id = v.youtube_video_id)
-         OR EXISTS (SELECT 1 FROM hololive_bracket_archive_matches b
-                    WHERE b.entry_a_youtube_video_id = v.youtube_video_id OR b.entry_b_youtube_video_id = v.youtube_video_id
-                       OR b.winner_youtube_video_id = v.youtube_video_id OR b.loser_youtube_video_id = v.youtube_video_id)
-         OR EXISTS (SELECT 1 FROM tracked_entries t WHERE t.item_id = v.item_id AND (
-                    t.status != 'planned' OR t.rating IS NOT NULL OR NULLIF(TRIM(COALESCE(t.notes, '')), '') IS NOT NULL
-                    OR t.started_at IS NOT NULL OR t.completed_at IS NOT NULL))
-         OR EXISTS (SELECT 1 FROM list_items l WHERE l.item_id = v.item_id)
-       )`
+       WHERE COALESCE(v.source_kind, 'official') != 'user' AND (${MUSIC_PERSONAL_REFERENCES_SQL})`
     ).map(row => row.youtube_video_id);
     const preservedIds = [...new Set([...preserveVideoIds, ...personalIds].map((id) => id.trim()).filter(Boolean))];
     const protectedMusicWhere = `COALESCE(source_kind, 'official') = 'user'${
@@ -11710,64 +11714,11 @@ export class DatabaseService {
     }
   }
 
-  private hasHololiveMusicPersonalReferences(row: {
-    youtube_video_id: string;
-    item_id: string;
-    canonical_performance_key: string | null;
-  }): boolean {
-    const count = (sql: string, params: unknown[] = []) =>
-      Number(this.select<{ count: number }>(sql, params)[0]?.count ?? 0);
-    const videoId = row.youtube_video_id;
-    const markerKeys = [`video:${videoId}`, row.canonical_performance_key?.trim() ?? ""].filter(Boolean);
-
-    if (
-      markerKeys.length > 0 &&
-      count(
-        `SELECT COUNT(*) AS count
-         FROM hololive_music_marker_keys
-         WHERE marker_key IN (${markerKeys.map(() => "?").join(", ")})`,
-        markerKeys
-      ) > 0
-    ) {
-      return true;
-    }
-
-    const videoReferenceQueries: Array<[string, unknown[]]> = [
-      ["SELECT COUNT(*) AS count FROM hololive_music_exclusions WHERE youtube_video_id = ?", [videoId]],
-      ["SELECT COUNT(*) AS count FROM hololive_music_playlist_items WHERE youtube_video_id = ?", [videoId]],
-      ["SELECT COUNT(*) AS count FROM hololive_music_queue_items WHERE youtube_video_id = ?", [videoId]],
-      ["SELECT COUNT(*) AS count FROM hololive_music_player_state WHERE current_youtube_video_id = ?", [videoId]],
-      ["SELECT COUNT(*) AS count FROM hololive_bracket_entries WHERE youtube_video_id = ?", [videoId]],
-      ["SELECT COUNT(*) AS count FROM hololive_bracket_archive_entries WHERE youtube_video_id = ?", [videoId]],
-      [
-        `SELECT COUNT(*) AS count
-         FROM hololive_bracket_archive_matches
-         WHERE entry_a_youtube_video_id = ?
-            OR entry_b_youtube_video_id = ?
-            OR winner_youtube_video_id = ?
-            OR loser_youtube_video_id = ?`,
-        [videoId, videoId, videoId, videoId]
-      ]
-    ];
-    if (videoReferenceQueries.some(([sql, params]) => count(sql, params) > 0)) {
-      return true;
-    }
-
-    return (
-      count(
-        `SELECT COUNT(*) AS count
-         FROM tracked_entries
-         WHERE item_id = ?
-           AND (
-             status != 'planned'
-             OR rating IS NOT NULL
-             OR NULLIF(TRIM(COALESCE(notes, '')), '') IS NOT NULL
-             OR started_at IS NOT NULL
-             OR completed_at IS NOT NULL
-           )`,
-        [row.item_id]
-      ) > 0 || count("SELECT COUNT(*) AS count FROM list_items WHERE item_id = ?", [row.item_id]) > 0
-    );
+  hasHololiveMusicPersonalReferences(videoId: string): boolean {
+    return this.select(
+      `SELECT 1 FROM hololive_music_videos v WHERE v.youtube_video_id = ? AND (${MUSIC_PERSONAL_REFERENCES_SQL})`,
+      [videoId]
+    ).length > 0;
   }
 
   private normalizeHololiveBracketFormat(format: unknown): HololiveBracketFormat {
@@ -11788,8 +11739,6 @@ export class DatabaseService {
 
     const rows = this.select<{
       youtube_video_id: string;
-      item_id: string;
-      canonical_performance_key: string | null;
       youtube_url: string;
       title: string;
       status: string;
@@ -11808,8 +11757,6 @@ export class DatabaseService {
       song_names_json: string | null;
     }>(
       `SELECT v.youtube_video_id,
-              v.item_id,
-              v.canonical_performance_key,
               v.youtube_url,
               v.title,
               v.status,
@@ -11881,7 +11828,7 @@ export class DatabaseService {
     const purgeRows = () => {
       const currentState = this.ensureHololiveMusicPlayerState();
       for (const row of rejectedRows) {
-        if (this.hasHololiveMusicPersonalReferences(row)) {
+        if (this.hasHololiveMusicPersonalReferences(row.youtube_video_id)) {
           this.run(
             `UPDATE hololive_music_videos
              SET official_catalog_active = 0,

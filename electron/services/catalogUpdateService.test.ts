@@ -256,8 +256,9 @@ describe("silent catalog updates", () => {
     expect(f.settings["hololive.officialDataVersion"]).toBe("2026-10-15T120000Z");
   });
 
-  it.each(["private-setting", "custom-talent", "wrong-version", "invalid-release-date", "personal-presets"])("rejects a checksummed but invalid seed: %s", async failure => {
+  it.each(["private-setting", "custom-talent", "wrong-version", "invalid-release-date", "personal-presets", "orphan-tag"])("rejects a checksummed but invalid seed: %s", async failure => {
     const seed = new SQL.Database(bytes);
+    if (failure === "orphan-tag") seed.run("PRAGMA foreign_keys=OFF; INSERT INTO item_tags VALUES('missing-parent','music')");
     if (failure === "private-setting") seed.run("INSERT INTO settings(key,value,updated_at) VALUES('sources.youtubeApiKey','synthetic-secret','2026-10-16')");
     if (failure === "personal-presets") seed.run("INSERT INTO settings(key,value,updated_at) VALUES(?,'private-preset','2026-10-16')", [BRACKET_PRESETS_SETTING]);
     if (failure === "custom-talent") seed.run("UPDATE hololive_idols SET source='custom' WHERE id=(SELECT id FROM hololive_idols LIMIT 1)");

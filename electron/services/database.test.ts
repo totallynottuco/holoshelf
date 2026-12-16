@@ -329,6 +329,36 @@ describe("DatabaseService", () => {
     ).toEqual([{ name: "hololive_bracket_archive_matches" }]);
   });
 
+  it("ignores legacy orphan rows without discarding songs saved elsewhere", async () => {
+    const db = await createTempDatabase();
+    for (const suffix of ["deleted", "favorite", "archived"]) {
+      seedHololiveBracketSong(db, {
+        idolId: "tokino-sora", idolName: "Sora", channelId: "sora", topicId: "Original_Song",
+        suffix, viewCount: 123
+      });
+    }
+    // Reproduce the state left by older clients after deleting the parent records.
+    db.run("PRAGMA foreign_keys = OFF");
+    db.run(`INSERT INTO hololive_bracket_entries
+      (id, bracket_id, slot_index, youtube_video_id, title, topic_id, youtube_url, channel_name, idol_id, idol_name, canonical_performance_key)
+      SELECT item_id, 'deleted', rowid, youtube_video_id, title, topic_id, youtube_url, channel_name, idol_id, 'Sora', canonical_performance_key
+      FROM hololive_music_videos`);
+    db.run(`INSERT INTO tracked_entries (id, item_id, status, created_at, updated_at)
+            VALUES ('old', 'holodex:gone', 'planned', '2026-07-01', '2026-07-01')`);
+    db.run("PRAGMA foreign_keys = ON");
+    db.setHololiveMusicMarker({ youtubeVideoId: "tokino-sora-favorite", marker: "favorite" });
+    archiveHololiveBracketVideos(db, "saved-history", [{ youtubeVideoId: "tokino-sora-archived" }]);
+    expect(db.getStats().trackedEntries).toBe(0);
+    expect(db.hasHololiveMusicPersonalReferences("tokino-sora-deleted")).toBe(false);
+    expect(db.hasHololiveMusicPersonalReferences("tokino-sora-favorite")).toBe(true);
+    expect(db.hasHololiveMusicPersonalReferences("tokino-sora-archived")).toBe(true);
+    db.clearHolodexMusicData();
+    expect(db.select("SELECT youtube_video_id FROM hololive_music_videos ORDER BY youtube_video_id")).toEqual([
+      { youtube_video_id: "tokino-sora-archived" },
+      { youtube_video_id: "tokino-sora-favorite" }
+    ]);
+  });
+
   it("sorts the Hololive music library before pagination", async () => {
     const database = await createTempDatabase();
     const seedSong = (suffix: string, publishedAt: string, viewCount: number) => {

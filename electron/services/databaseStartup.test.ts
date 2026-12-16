@@ -13,6 +13,41 @@ function databasePath() {
 }
 
 describe("database startup persistence", () => {
+  it("cascades bracket and catalog deletes after repeated saves in the same session", async () => {
+    const file = databasePath();
+    const db = new DatabaseService(file, undefined, {
+      initializedDatabaseBytes: fs.readFileSync("resources/seed/holoshelf-template.sqlite"),
+      createBackups: false
+    });
+    await db.init();
+    const bracket = await db.createHololiveBracket({ size: "RO16", format: "double_elimination" });
+    const video = bracket.entries[0].youtubeVideoId;
+    const item = db.select<{ item_id: string }>(
+      "SELECT item_id FROM hololive_music_videos WHERE youtube_video_id = ?", [video]
+    )[0].item_id;
+    expect(db.hasHololiveMusicPersonalReferences(video)).toBe(true);
+    expect(db.select("SELECT 1 FROM hololive_bracket_matches WHERE bracket_id = ?", [bracket.id]).length).toBeGreaterThan(0);
+    expect(db.select("SELECT 1 FROM tracked_entries WHERE item_id=?", [item])).toHaveLength(1);
+    expect(db.select("SELECT 1 FROM item_tags WHERE item_id=?", [item]).length).toBeGreaterThan(0);
+
+    // Exporting a sql.js database resets connection settings, including foreign_keys.
+    db.setSetting("test.save", "1");
+    db.deleteHololiveBracket(bracket.id);
+    expect(db.hasHololiveMusicPersonalReferences(video)).toBe(false);
+    db.run("DELETE FROM catalog_items WHERE id=?", [item]);
+    expect(db.select("PRAGMA foreign_keys")).toEqual([{ foreign_keys: 1 }]);
+    const saved = new DatabaseService(file, undefined, {
+      createBackups: false,
+      persistWrites: false
+    });
+    await saved.init();
+    expect(saved.select("PRAGMA foreign_key_check")).toEqual([]);
+    expect(saved.select("SELECT 1 FROM hololive_bracket_matches WHERE bracket_id=?", [bracket.id])).toEqual([]);
+    expect(saved.select("SELECT 1 FROM hololive_bracket_entries WHERE bracket_id=?", [bracket.id])).toEqual([]);
+    expect(saved.select("SELECT 1 FROM tracked_entries WHERE item_id=?", [item])).toEqual([]);
+    expect(saved.select("SELECT 1 FROM item_tags WHERE item_id=?", [item])).toEqual([]);
+  }, 30_000);
+
   it("persists startup maintenance once and resumes immediate writes afterwards", async () => {
     const file = databasePath();
     const database = new DatabaseService(file, undefined, { createBackups: false });
