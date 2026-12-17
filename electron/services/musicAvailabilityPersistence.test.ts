@@ -62,6 +62,70 @@ function personalRecords(database: DatabaseService): unknown {
   };
 }
 
+describe("independent recordings of the same song", () => {
+  it("keeps two hearts, ordering and playback references independent through edits and recovery", async () => {
+    const { database: db, databasePath } = await createDatabase();
+    addSong(db);
+    const playlistId = addPersonalReferences(db);
+    addSong(db, alternateId, "Availability Song Live Version");
+    const favorites = (database: DatabaseService) => database.getHololiveMusicPlayerData().playlists[0].items.map(i => i.youtubeVideoId);
+    const rows = db.listHololiveMusicRows({ dedupeCanonicalPerformance: true });
+    expect(rows).toHaveLength(2);
+    expect(new Set(rows.map(row => row.markerKey)).size).toBe(2);
+    expect(favorites(db)).toEqual([sourceId]);
+    expect(db.listHololiveMusicLibrary({ marker: "favorite" }).total).toBe(1);
+    db.setHololiveMusicMarker({ youtubeVideoId: alternateId, marker: "favorite" });
+    db.reorderHololiveMusicPlaylistItems({ playlistId: "system:favorites", itemIds: [alternateId, sourceId] });
+    addSong(db, alternateId, "Availability Song (Live)");
+    expect(favorites(db)).toEqual([alternateId, sourceId]);
+    db.setHololiveMusicMarker({ youtubeVideoId: sourceId, marker: "like" });
+    expect(favorites(db)).toEqual([alternateId]);
+    const unavailable = db.markHololiveMusicVideoUnavailable({ youtubeVideoId: sourceId });
+    expect(unavailable.replacementYoutubeVideoId).toBeNull();
+    expect(unavailable.data.queue[0].youtubeVideoId).toBe(sourceId);
+    expect(unavailable.data.playlists.find(p => p.id === playlistId)?.items[0].youtubeVideoId).toBe(sourceId);
+    db.setHololiveMusicMarker({ youtubeVideoId: alternateId, marker: null });
+    expect(db.restoreHololiveMusicVideoAvailability(sourceId)).toBe(true);
+    db.flush();
+    const reopened = new DatabaseService(databasePath, undefined, { createBackups: false });
+    await reopened.init();
+    expect(favorites(reopened)).toEqual([]);
+    expect(reopened.listHololiveMusicLibrary({ marker: "like" }).rows.map(r => r.youtubeVideoId)).toEqual([sourceId]);
+    reopened.setHololiveMusicMarker({ youtubeVideoId: alternateId, marker: "favorite" });
+    reopened.deleteHololiveCustomSong(sourceId);
+    expect(favorites(reopened)).toEqual([alternateId]);
+  });
+
+  it.each(["shared", "explicit", "separate"] as const)("upgrades %s legacy marks once, retaining manual order", async mode => {
+    const { database: db, databasePath } = await createDatabase();
+    addSong(db);
+    addSong(db, alternateId, "Availability Song Live Version");
+    db.run("ALTER TABLE hololive_music_videos DROP COLUMN recording_key");
+    db.run("DELETE FROM schema_migrations WHERE version=41");
+    db.run(`INSERT INTO hololive_music_marker_keys (marker_key,marker,created_at,updated_at,favorite_position)
+            SELECT DISTINCT canonical_performance_key,'favorite','2026-01-01','2026-01-01',13 FROM hololive_music_videos`);
+    db.run("INSERT INTO hololive_music_marker_keys VALUES (?,'favorite','2026-01-01','2026-01-01',NULL)", [`video:${sourceId}`]);
+    if (mode !== "explicit") {
+      db.run("INSERT INTO hololive_music_marker_keys VALUES (?,?, '2026-01-01',?,NULL)",
+        [`video:${alternateId}`, mode === "shared" ? "favorite" : "like", mode === "shared" ? "2026-01-01" : "2026-01-02"]);
+    }
+    db.flush();
+    const upgraded = new DatabaseService(databasePath, undefined, { createBackups: false });
+    await upgraded.init();
+    const favorites = upgraded.listHololiveMusicLibrary({ marker: "favorite" }).rows;
+    expect(favorites).toHaveLength(1);
+    if (mode !== "shared") expect(favorites[0].youtubeVideoId).toBe(sourceId);
+    expect(upgraded.select("SELECT favorite_position FROM hololive_music_marker_keys WHERE marker='favorite'")).toEqual([{ favorite_position: 13 }]);
+    expect(upgraded.listHololiveMusicLibrary({ marker: "like" }).total).toBe(mode === "separate" ? 1 : 0);
+    upgraded.setHololiveMusicMarker({ youtubeVideoId: favorites[0].youtubeVideoId, marker: null });
+    upgraded.markStartupMaintenanceCurrent();
+    upgraded.flush();
+    const reopened = new DatabaseService(databasePath, undefined, { createBackups: false });
+    await reopened.init();
+    expect(reopened.listHololiveMusicLibrary({ marker: "favorite" }).total).toBe(0);
+  });
+});
+
 describe("retryable music availability persistence", () => {
   it("hides an unavailable song while retaining its rating, favorite order, lists, queue and statistics", async () => {
     const { database } = await createDatabase();addSong(database);

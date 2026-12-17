@@ -267,6 +267,37 @@ describe("personal imports in the official catalog", () => {
     expect(db.getHololiveMusicPlayerData().currentItem?.youtubeVideoId).toBe(source);
   });
 
+  it("keeps the two versions independently rated when an official recording arrives after a live import", async () => {
+    const { db, seed, merge } = await setup();
+    db.upsertHololiveCustomSong({ ...imported, title: "Updated Official Song Live Version" });
+    db.setHololiveMusicMarker({ youtubeVideoId: source, marker: "favorite" });
+    await merge();
+    const versions = () => db.listHololiveMusicRows({ youtubeVideoIds: [source, target] });
+    expect(versions()).toHaveLength(2);
+    expect(versions().find(r => r.youtubeVideoId === target)?.marker).toBeNull();
+    expect(versions().find(r => r.youtubeVideoId === source)?.marker).toBe("favorite");
+    db.setHololiveMusicMarker({ youtubeVideoId: target, marker: "favorite" });
+    expect(db.getHololiveMusicPlayerData().playlists[0].items).toHaveLength(2);
+    db.setHololiveMusicMarker({ youtubeVideoId: source, marker: null });
+    seed.upsertHololiveMusicVideoStats([{youtubeVideoId:target, viewCount:23456, fetchedAt:"2026-07-01T00:00:00.000Z"}]);
+    await merge("2026-07-01");
+    expect(versions().find(r => r.youtubeVideoId === target)).toMatchObject({ marker: "favorite", viewCount: 23456 });
+    expect(versions().find(r => r.youtubeVideoId === source)?.marker).toBeNull();
+    expect(db.getHololiveMusicPlayerData().playlists[0].items.map(i => i.youtubeVideoId)).toEqual([target]);
+  });
+
+  it("keeps verified mirrors of the same solo performance linked through repeated updates", async () => {
+    const { db, seed, merge } = await setup();
+    const solo = "Updated Official Song (Sora SOLO)";
+    db.upsertHololiveCustomSong({ ...imported, title: solo, songName: solo });
+    seed.importHolodexMusicArtifacts(createBundle([{ youtubeVideoId: target, title: solo, songName: solo }]));
+    db.setHololiveMusicMarker({ youtubeVideoId: source, marker: "favorite" });
+    await merge();
+    await merge("2026-07-01");
+    expect(db.listHololiveMusicRows({ youtubeVideoIds: [source, target] }).map(r => r.youtubeVideoId)).toEqual([target]);
+    expect(db.getHololiveMusicPlayerData().playlists[0].items.map(i => i.youtubeVideoId)).toEqual([target]);
+  });
+
   it("rejects unsafe reports including separate recordings, custom talents, mismatched credits and edits", async () => {
     const {db, report, merge} = await setup();
     const variations = [

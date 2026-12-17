@@ -492,7 +492,11 @@ describe("separate identity for multi-song recordings", () => {
     const legacyKey = db.listHololiveMusicRows({ youtubeVideoIds: [MIO_TOPIC] })[0].canonicalPerformanceKey;
     db.run("UPDATE hololive_music_videos SET canonical_performance_key = ? WHERE youtube_video_id = ?", [legacyKey, MIO_DIRECT]);
     db.setHololiveMusicMarker({ youtubeVideoId: MIO_TOPIC, marker: "favorite" });
-    db.run("UPDATE hololive_music_marker_keys SET favorite_position = 17 WHERE marker_key = ?", [`video:${MIO_DIRECT}`]);
+    // Old clients fanned a single click out to both video aliases. Reproduce
+    // the stored alias explicitly since a new click only writes its own ID.
+    db.run(`INSERT INTO hololive_music_marker_keys (marker_key,marker,created_at,updated_at,favorite_position)
+            SELECT ?,marker,created_at,updated_at,17 FROM hololive_music_marker_keys WHERE marker_key=?`,
+      [`video:${MIO_DIRECT}`, legacyKey]);
     const previousMarkers = db.select("SELECT * FROM hololive_music_marker_keys ORDER BY marker_key");
     db.repairHololiveMusicClassifications();
     expect(db.select("SELECT marker, favorite_position FROM hololive_music_marker_keys WHERE marker_key = ?", [`Original_Song:recording:${MIO_DIRECT}`])).toEqual([{ marker: "favorite", favorite_position: 17 }]);
