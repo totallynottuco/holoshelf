@@ -1,9 +1,9 @@
 {
-  "startedAt": "2026-12-16T14:57:45.356Z",
-  "completedAt": "2026-12-16T15:00:28.922Z",
+  "startedAt": "2026-12-17T15:34:54.669Z",
+  "completedAt": "2026-12-17T15:37:34.248Z",
   "databasePath": "resources/seed/holoshelf-template.sqlite",
   "artifactDirectory": "resources/seed/holodex-refresh/latest",
-  "officialDataVersion": "2026-12-16T145751Z",
+  "officialDataVersion": "2026-12-17T153501Z",
   "replaceExisting": true,
   "refreshHolodex": true,
   "refreshChannels": true,
@@ -15,38 +15,38 @@
   "resumeCache": {
     "hits": 0,
     "writes": 80,
-    "startedAt": 1797433071633
+    "startedAt": 1797521701140
   },
   "timingsMs": {
-    "databaseInit": 6273,
-    "channels": 1182,
-    "music": 154493,
-    "releaseDates": 764,
-    "duplicateRepair": 250,
-    "youtubeStats": 233,
-    "duplicateRepairAfterStats": 147,
-    "images": 11,
-    "artifacts": 132,
-    "seed": 436
+    "databaseInit": 6467,
+    "channels": 1011,
+    "music": 150060,
+    "releaseDates": 1175,
+    "duplicateRepair": 249,
+    "youtubeStats": 239,
+    "duplicateRepairAfterStats": 150,
+    "images": 20,
+    "artifacts": 135,
+    "seed": 546
   },
   "channelRefresh": {
     "refreshedChannels": 90,
     "classifiedChannels": 90,
-    "updatedAt": "2026-12-16T14:57:52.217Z"
+    "updatedAt": "2026-12-17T15:35:01.552Z"
   },
   "musicRefresh": {
-    "sourceRows": 3236,
-    "importedRows": 3173,
+    "sourceRows": 3243,
+    "importedRows": 3180,
     "filteredRows": 63,
     "duplicateRows": 1234,
     "run": {
-      "id": "b2549474-ffd1-4b04-bfe3-b0f2f63cb57a",
+      "id": "de68fffd-c84f-46e2-8340-771b059bc980",
       "source": "live",
       "status": "completed",
-      "startedAt": "2026-12-16T15:00:17.154Z",
-      "completedAt": "2026-12-16T15:00:27.174Z",
-      "fetchedRows": 3236,
-      "keptRows": 3173,
+      "startedAt": "2026-12-17T15:37:21.620Z",
+      "completedAt": "2026-12-17T15:37:32.071Z",
+      "fetchedRows": 3243,
+      "keptRows": 3180,
       "filteredRows": 63,
       "duplicateRows": 1234,
       "error": null
@@ -62,10 +62,10 @@
         "complete": true
       },
       "Original_Song": {
-        "total": 4123,
-        "fetched": 4123,
+        "total": 4139,
+        "fetched": 4139,
         "pages": 1,
-        "pageSize": 4123,
+        "pageSize": 4139,
         "complete": true
       }
     },
@@ -74,22 +74,22 @@
   "holodexRequestMetrics": {
     "requests": 80,
     "retries": 0,
-    "quotaWaitMs": 105393
+    "quotaWaitMs": 109842
   },
   "videoStatsRefresh": {
-    "requestedVideos": 3151,
-    "updatedVideos": 3151,
+    "requestedVideos": 3158,
+    "updatedVideos": 3158,
     "missingVideos": 0,
     "unavailableVideos": 0,
     "failedBatches": 0,
     "failedBatchDetails": [],
     "batches": 0,
-    "fetchedAt": "2026-12-16T15:00:12.284Z"
+    "fetchedAt": "2026-12-17T15:37:17.254Z"
   },
   "statsCoverage": {
-    "catalogVideos": 3151,
-    "withStats": 3151,
-    "freshVideos": 3151,
+    "catalogVideos": 3158,
+    "withStats": 3158,
+    "freshVideos": 3158,
     "missingVideos": 0,
     "staleVideos": 0,
     "missingVideoIds": [],
@@ -102,14 +102,14 @@
     "matchedDates": 387
   },
   "catalogDuplicateResets": {
-    "resetRows": 3151,
-    "checkedAt": "2026-12-16T15:00:12.284Z"
+    "resetRows": 3158,
+    "checkedAt": "2026-12-17T15:37:17.254Z"
   },
   "videoAvailabilityVerification": {
     "schema": 1,
-    "checkedAt": "2026-12-16T15:00:12.284Z",
-    "checkedVideos": 3151,
-    "retainedVideos": 3151
+    "checkedAt": "2026-12-17T15:37:17.254Z",
+    "checkedVideos": 3158,
+    "retainedVideos": 3158
   },
   "statsRefreshComplete": true,
   "imageRefresh": {
@@ -119,12 +119,12 @@
     "total": 78
   },
   "counts": {
-    "totalMusicRows": 3151,
+    "totalMusicRows": 3158,
     "totalChannels": 191,
     "officialIdols": 78,
     "customIdols": 0,
-    "statsRows": 3151,
-    "detailCacheRows": 3151,
-    "duplicateRemovalRows": 4407
+    "statsRows": 3158,
+    "detailCacheRows": 3158,
+    "duplicateRemovalRows": 4414
   }
 }

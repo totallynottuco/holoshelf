@@ -1,6 +1,6 @@
 {
   "name": "holoshelf",
-  "version": "1.2.5",
+  "version": "1.2.6",
   "description": "Windows-only personal Hololive catalog, music, talent, and bracket shelf.",
   "main": "dist-electron/electron/main.js",
   "scripts": {
@@ -110,7 +110,7 @@
       }
     ],
     "releaseInfo": {
-      "releaseNotes": "Holoshelf now refreshes view counts and release dates for imported videos that match the official catalog. Verified duplicate uploads share one playlist entry, with the original import kept as a fallback. Distinct recordings and custom talents stay separate. Playlist shuffle plays each song once per pass, and the list follows the current song."
+      "releaseNotes": "Import public or unlisted YouTube playlists and video links from the Player. Review matches, choose which new songs to keep, and add them to playlists or Favorites. You can undo the import. Live and studio recordings now keep separate ratings and Favorites."
     },
     "win": {
       "icon": "ico.ico",
