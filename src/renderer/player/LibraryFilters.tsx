@@ -1,8 +1,8 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check, RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
-import type { HololiveIdol, HololiveMusicMarker, HololiveMusicTopic } from "../../shared/contracts";
+import type { HololiveMusicMarker, HololiveMusicTopic } from "../../shared/contracts";
 import type { HololiveMusicLibraryCollabScope, HololiveMusicLibraryRating, HololiveMusicLibrarySort } from "../../shared/ipc";
-import { getHololiveCanonicalTalentIdentity } from "../../shared/hololiveTalentIdentity";
+import type { playerTalents } from "./playerRoster";
 import { MusicMarkerIcon } from "../components/HololiveMusicMarker";
 import "./LibraryFilters.css";
 
@@ -10,7 +10,6 @@ const topics = { all: "All", Original_Song: "Originals", Music_Cover: "Covers" }
 const scopes = { all: "All", solo: "Solo", group: "Group" };
 const ratings = { all: "All", favorite: "Favorite", like: "Liked", neutral: "Neutral", dislike: "Disliked", unrated: "Unrated" };
 const sorts = { newest: "Newest", oldest: "Oldest", views_desc: "Most views", views_asc: "Least views" };
-const branches: Record<string,string> = {Japan:"JP", English:"EN", Indonesia:"ID", DEV_IS:"DEV_IS"};
 export interface LibraryFilters {
   topicId: HololiveMusicTopic | "all";
   marker: HololiveMusicLibraryRating | "all";
@@ -19,17 +18,6 @@ export interface LibraryFilters {
   talentIds: string[];
 }
 export const defaults: LibraryFilters = {topicId:"all", marker:"all", collabScope:"all", sort:"newest", talentIds:[]};
-
-export function playerTalents(talents: HololiveIdol[]) {
-  const seen = new Set<string>();
-  return [...talents].sort((a,b)=>a.sortOrder-b.sortOrder || a.displayName.localeCompare(b.displayName)).flatMap(t=>{
-    const {id,name} = getHololiveCanonicalTalentIdentity(t.id,t.displayName);
-    if (seen.has(id)) return [];
-    seen.add(id);
-    return [{ id, name, avatar: t.cachedIconUrl || t.iconUrl, generation: t.generation,
-      branch: t.source==="custom" ? "Custom" : branches[t.branch] || t.branch || "Other" }];
-  });
-}
 
 type Talent = ReturnType<typeof playerTalents>[number];
 type Props = { value: LibraryFilters; members: Talent[]; change: (value:LibraryFilters)=>void };
@@ -94,25 +82,38 @@ export function FilterPanel({value, members, change, close, count, loading}:Prop
   useLayoutEffect(()=>{
     const el=panel.current!;
     const anchor=el.parentElement!;
+    const list=grid.current!;
+    el.showPopover();
     const position=()=>{
       const rect=anchor.getBoundingClientRect();
-      el.style.right=Math.max(12,window.innerWidth-rect.right)+"px";
-      const top=window.innerHeight-rect.bottom<300 ? 38 : rect.bottom+6;
+      const right=Math.min(window.innerWidth-el.offsetWidth-12, window.innerWidth-rect.right);
+      el.style.right=Math.max(12,right)+"px";
+      const controlsHeight=el.scrollHeight-list.offsetHeight+el.offsetHeight-el.clientHeight;
+      // Fit whole rows on opening without snapping the user's scroll position.
+      const style=getComputedStyle(list);
+      const rowHeight=parseFloat(style.minHeight);
+      const gap=parseFloat(style.rowGap);
+      const top=Math.max(12, Math.min(rect.bottom+6, window.innerHeight-controlsHeight-rowHeight-14));
       el.style.top=top+"px";
       const height=window.innerHeight-top-14;
       el.style.maxHeight=height+"px";
-      const rows=Math.min(4,Math.max(1,Math.floor((height-320)/44)));
-      el.style.setProperty("--lf-roster-height",(rows*44-4)+"px");
+      const rows=Math.min(4,Math.max(1,Math.floor((height-controlsHeight+gap)/(rowHeight+gap))));
+      el.style.setProperty("--lf-roster-height",(rows*(rowHeight+gap)-gap)+"px");
     };
     position();
-    el.showPopover();
     window.addEventListener("resize",position);
     return ()=>{window.removeEventListener("resize",position); if(el.matches(":popover-open"))el.hidePopover();};
   },[]);
   useLayoutEffect(()=>{
     const list=grid.current!;
     const first=list.querySelector<HTMLElement>('[aria-pressed=true]');
-    list.scrollTop=first && !search ? first.offsetTop - 44 : 0;
+    if (!first || search) {
+      list.scrollTop = 0;
+      return;
+    }
+    const stride = first.offsetHeight + parseFloat(getComputedStyle(list).rowGap);
+    const rowsAbove = Math.floor((list.clientHeight - first.offsetHeight) / (2 * stride));
+    list.scrollTop = first.offsetTop - rowsAbove * stride;
   },[branch,search]);
 
   return <div ref={panel} popover="manual" className="lf-panel" role="dialog" aria-label="Library filters">

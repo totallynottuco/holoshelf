@@ -2,7 +2,7 @@
   position: fixed;
   inset: auto;
   margin: 0;
-  width: min(532px, 95vw);
+  width: min(536px, 100vw - 24px);
   padding: 0 16px 12px;
   background: #191f2f;
   color: var(--hs-ink);
@@ -13,19 +13,19 @@
   overscroll-behavior: contain;
   font: inherit;
 }
-.lf-panel:popover-open { display: flex; flex-direction: column; }
+.lf-panel:popover-open { display: block; }
 .lf-panel :is(.lf-heading,.lf-picker,.lf-branches,.lf-row>div,.lf-picker label) {
   display: flex; align-items: center;
 }
-.lf-heading { gap: 9px; min-height: 48px; }
+.lf-heading { gap: 8px; min-height: 48px; margin-right: -6px; }
 .lf-heading>svg { color: var(--hs-blue); width: 17px; }
 .lf-panel strong { font-size: 14px; font-weight: 650; }
 .lf-heading>span { margin-right: auto; font-size: 12px; color: var(--hs-muted); font-variant-numeric: tabular-nums; }
 .lf-panel button { font-size: 12px; height: 30px; padding: 0 8px; gap: 5px; border-radius: 6px; white-space: nowrap; }
-.lf-panel .lf-heading button:last-child { margin-right: -6px; padding: 0; }
+.lf-panel .lf-heading button:last-child { padding: 0; min-width: 30px; }
 .lf-panel .lf-heading button:first-of-type svg { width: 13px; height: 13px; }
-.lf-options { display: grid; gap: 7px; padding-bottom: 14px; border-bottom: 1px solid var(--hs-line); }
-.lf-row { display: grid; grid-template-columns: 59px minmax(0,1fr); align-items: center; }
+.lf-options { display: grid; gap: 6px; padding-bottom: 14px; border-bottom: 1px solid var(--hs-line); }
+.lf-row { display: grid; grid-template-columns: 60px minmax(0,1fr); align-items: center; }
 .lf-row>span { color: #c3cfe4; font-size: 12px; font-weight: 600; }
 .lf-row>div { gap: 3px; background: #111624; padding: 3px; border-radius: 8px; }
 .lf-panel .lf-row button { flex: 1 1 0; height: 27px; padding-inline: 6px; }
@@ -36,51 +36,60 @@
 .lf-panel [data-rating=like] svg { color: #7be5bc; }
 .lf-panel [data-rating=neutral] svg { color: #ffcf72; }
 .lf-panel [data-rating=dislike] svg { color: #ff878f; }
-.lf-members { flex: none; }
-.lf-picker { gap: 9px; min-height: 51px; padding-top: 6px; }
+.lf-picker { gap: 8px; min-height: 50px; padding-top: 6px; }
 .lf-picker label {
-  width: 202px; height: 31px; gap: 7px; margin-left: auto; padding-inline: 9px;
+  width: 204px; min-width: 0; height: 32px; gap: 8px; margin-left: auto; padding-inline: 10px;
   background: #111624; border-radius: 7px; border: 1px solid var(--hs-line);
 }
 .lf-panel .lf-picker label:focus-within { border-color: var(--hs-blue); }
 .lf-panel .lf-picker input { outline: none; min-width: 0; flex: 1; font-size: 12px; color: var(--hs-ink); }
 .lf-picker input::placeholder { color: var(--hs-muted); }
 .lf-picker label svg { color: var(--hs-muted); width: 14px; height: 14px; }
-.lf-picker .lf-clear { height: 23px; background: var(--hs-active); color: var(--hs-blue); }
+.lf-picker .lf-clear { height: 24px; gap: 4px; background: var(--hs-active); color: var(--hs-blue); }
 .lf-panel .lf-clear svg { width: 12px; height: 12px; }
-.lf-branches { gap: 7px; min-height: 32px; border-bottom: 1px solid var(--hs-line); margin-bottom: 8px; }
-.lf-panel .lf-branches button { position: relative; padding: 0 8px; background: none; }
+.lf-branches { gap: 6px; min-height: 32px; border-bottom: 1px solid var(--hs-line); margin-bottom: 8px; }
+.lf-panel .lf-branches button { position: relative; padding: 0 8px; min-width: 0; }
+.lf-panel .lf-branches button:first-child { margin-left: -8px; }
 .lf-panel .lf-branches button[aria-pressed=true] { color: var(--hs-ink); }
 .lf-branches button[aria-pressed=true]::after {
-  position: absolute; content: ""; bottom: -1px; inset-inline: 6px; height: 2px; background: var(--hs-blue);
+  position: absolute; content: ""; bottom: -1px; inset-inline: 8px; height: 2px; background: var(--hs-blue);
 }
 .lf-grid {
   display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); align-content: start;
-  position: relative; gap: 4px; max-height: var(--lf-roster-height); min-height: 40px;
-  overflow-y: auto; overscroll-behavior: contain; scroll-snap-type: y mandatory;
-  scrollbar-gutter: stable; margin-inline: -4px -8px;
+  position: relative; gap: 4px; max-height: var(--lf-roster-height, 172px); min-height: 40px;
+  overflow-y: auto; overscroll-behavior: contain;
+  scrollbar-gutter: stable; margin-inline: -6px -8px; padding-right: 4px;
 }
 .lf-panel .lf-grid button {
-  scroll-snap-align: start;
   position: relative; height: 40px; padding-inline: 6px; gap: 8px; min-width: 0; justify-content: start;
-  font-size: 12px; color: #d7e1f3; font-weight: 500;
+  font-size: 12px; color: #d7e1f3; font-weight: 500; text-align: left;
 }
 .lf-portrait {
   flex: none; position: relative; display: grid; place-items: center; width: 30px; height: 30px;
   border-radius: 50%; overflow: hidden; background: #2c384e; color: #b9d0eb; font-size: 11px;
 }
 .lf-portrait img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.lf-grid button span:last-of-type,.hs-chips button>span:last-of-type { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.lf-grid button span:last-of-type {
+  min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 15px;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+.hs-chips button>span:last-of-type { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .lf-panel .lf-grid button[aria-pressed=true] { color: var(--hs-blue); background: #213c52; }
 .lf-grid [aria-pressed=true] .lf-portrait { box-shadow: 0 0 0 2px var(--hs-blue); }
 .lf-panel .lf-grid button svg {
-  position: absolute; left: 26px; top: 25px; border-radius: 50%; background: var(--hs-blue); color: #0c2030;
-  width: 13px; height: 13px; padding: 1px; stroke-width: 3;
+  position: absolute; left: 26px; top: 24px; border-radius: 50%; background: var(--hs-blue); color: #0c2030;
+  width: 14px; height: 14px; padding: 2px; stroke-width: 3; box-shadow: 0 0 0 1px #213c52;
 }
-.lf-grid>span { grid-column: 1/-1; text-align: center; color: var(--hs-muted); padding-block: 12px; }
+.lf-grid>span { grid-column: 1/-1; text-align: center; color: var(--hs-muted); line-height: 40px; }
+.hs-chips { flex: none; }
 .hs-chips .lf-portrait { width: 19px; height: 19px; font-size: 9px; margin-left: -5px; }
 .hs-chips button { max-width: 100%; }
 .hs-actions .lf-play { white-space: nowrap; font-variant-numeric: tabular-nums; }
+@media (max-width: 555px) {
+  .lf-panel .lf-options [aria-label="Rating"]>div { display: grid; grid-template-columns: repeat(3,1fr); }
+  .lf-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .lf-panel .lf-branches { gap: 2px; }
+}
 @container (max-width: 380px) {
   .hs-actions .lf-shuffle { padding: 0; width: 33px; }
   .lf-shuffle span { display: none; }

@@ -11,7 +11,8 @@ import type {
   HololiveMusicResolvedItem,
   HololiveMusicRow
 } from "../../shared/contracts";
-import { FilterPanel, FilterChips, defaults, playerTalents, type LibraryFilters } from "../player/LibraryFilters";
+import { FilterPanel, FilterChips, defaults, type LibraryFilters } from "../player/LibraryFilters";
+import { playerTalents } from "../player/playerRoster";
 import { getHololiveCanonicalTalentId } from "../../shared/hololiveTalentIdentity";
 import { api } from "../api";
 import { CompactSelect } from "../components/CompactSelect";

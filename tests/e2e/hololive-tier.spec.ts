@@ -2832,6 +2832,43 @@ test("Player layout changes keep the live iframe, transport, search and download
   await expect(frame).toHaveAttribute("data-initial", "true");
 });
 
+test("Player members scroll after a pause and reopen with complete rows", async ({page}) => {
+  await page.getByRole("link", {name:"Player"}).click();
+  const toggle = page.getByRole("button", {name:"Filter and sort"});
+  await toggle.click();
+  const panel = page.getByRole("dialog", {name:"Library filters"});
+  const grid = panel.getByRole("group", {name:"Members",exact:true});
+  const branches = panel.getByRole("group", {name:"Browse members"});
+  await expect(branches.getByRole("button")).toHaveText(["All","JP","ID","EN","DEV_IS"]);
+  await grid.hover();
+  const offset = () => grid.evaluate(list => list.scrollTop);
+  for (const delta of [9, 11, 80, 9, -12, -8]) {
+    const start = await offset();
+    await page.mouse.wheel(0,delta);
+    // Let the browser settle each gesture. Mandatory snapping used to undo small moves here.
+    await page.waitForTimeout(350);
+    expect(await offset()).toBeCloseTo(start + delta, 0);
+  }
+  await branches.getByRole("button",{name:"EN",exact:true}).click();
+  await expect.poll(offset).toBe(0);
+  await grid.getByRole("button",{name:"Elizabeth Rose Bloodflame"}).click();
+  await expect.poll(()=>grid.evaluate(el=>Array.from(el.querySelectorAll("button span:last-of-type"))
+    .every(label=>label.scrollWidth<=label.clientWidth+1 && label.scrollHeight<=label.clientHeight+1))).toBe(true);
+  await branches.getByRole("button",{name:"JP",exact:true}).click();
+  await grid.getByRole("button",{name:"Tokoyami Towa"}).click();
+  await panel.getByRole("button",{name:"Close filters"}).click();
+  await expect(page.locator(".hs-chips")).toContainText("2 members");
+  await toggle.click();
+  await expect(grid.getByRole("button",{name:"Tokoyami Towa"})).toBeInViewport({ratio:1});
+  const edges = await grid.evaluate(list=>{
+    const rect=list.getBoundingClientRect();
+    return Array.from(list.querySelectorAll("button")).map(b=>b.getBoundingClientRect())
+      .filter(b=>b.bottom>rect.top && b.top<rect.bottom)
+      .every(b=>b.top>=rect.top && b.bottom<=rect.bottom);
+  });
+  expect(edges).toBe(true);
+});
+
 test("Player filters intersect favorites, members, type and vocals in a compact panel", async ({page}) => {
   await page.evaluate(async () => {
     const path = "/src/renderer/apiMock.ts", {api} = await import(path);
