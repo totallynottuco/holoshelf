@@ -2658,7 +2658,7 @@ export class DatabaseService {
     };
   }
 
-  setHololiveMusicMarker(input: { youtubeVideoId: string; marker: HololiveMusicMarker | null }): HololiveMusicMarkerRecord {
+  setHololiveMusicMarker(input: { youtubeVideoId: string; marker: HololiveMusicMarker | null }, now = new Date().toISOString()): HololiveMusicMarkerRecord {
     const youtubeVideoId = input.youtubeVideoId.trim();
     if (!youtubeVideoId) {
       throw new Error("A YouTube video ID is required");
@@ -2696,8 +2696,7 @@ export class DatabaseService {
       throw new Error(`Unsupported Hololive music marker: ${input.marker}`);
     }
 
-    const now = new Date().toISOString();
-    this.transaction(() => {
+    this.withMusicWrite(() => {
       for (const markerKey of markerKeys) {
         this.run(
           `INSERT INTO hololive_music_marker_keys (marker_key, marker, created_at, updated_at)
@@ -3238,7 +3237,7 @@ export class DatabaseService {
       ...featuredIdolIds
     ]);
 
-    this.transaction(() => {
+    this.withMusicWrite(() => {
       this.run(
         `INSERT INTO catalog_items (id, module_id, kind, title, subtitle, source_url, created_at, updated_at)
          VALUES (?, 'hololive', 'music-video', ?, ?, ?, ?, ?)
@@ -4172,6 +4171,11 @@ export class DatabaseService {
   }
 
   createHololiveMusicPlaylist(name: string): HololiveMusicPlayerData {
+    this.insertMusicPlaylist(name);
+    return this.getHololiveMusicPlayerData();
+  }
+
+  insertMusicPlaylist(name: string): string {
     const playlistName = name.trim();
     if (!playlistName) {
       throw new Error("A playlist name is required");
@@ -4190,7 +4194,7 @@ export class DatabaseService {
       [id, playlistName, position, now, now]
     );
 
-    return this.getHololiveMusicPlayerData();
+    return id;
   }
 
   updateHololiveMusicPlaylist(input: { playlistId: string; name: string }): HololiveMusicPlayerData {
@@ -4223,7 +4227,10 @@ export class DatabaseService {
       throw new Error("System playlists are automatically managed");
     }
 
-    this.run("DELETE FROM hololive_music_playlists WHERE id = ?", [id]);
+    this.transaction(() => {
+      this.run("DELETE FROM hololive_music_playlists WHERE id = ?", [id]);
+      this.run("DELETE FROM settings WHERE key = ?", ["internal.youtubePlaylist."+id]);
+    });
     this.normalizeHololiveMusicPlaylistPositions();
     return this.getHololiveMusicPlayerData();
   }
@@ -11179,7 +11186,7 @@ export class DatabaseService {
     }
   }
 
-  private registerHololiveUndoAction(
+  registerHololiveUndoAction(
     kind: HololiveUndoKind,
     label: string,
     apply: () => void
@@ -11215,6 +11222,12 @@ export class DatabaseService {
       action.apply();
     });
     return { applied: true, kind: action.kind };
+  }
+
+  // Playlist imports group the regular song and rating writes in one transaction.
+  private withMusicWrite(work: () => void): void {
+    if (this.inTransaction) work();
+    else this.transaction(work);
   }
 
   transaction<T>(work: () => T): T {

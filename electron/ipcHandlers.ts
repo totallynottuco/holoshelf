@@ -1,4 +1,6 @@
 import { downloadPlayerMedia, playerDownloadFileName } from "./services/playerDownload";
+import { PlaylistImporter } from "./services/playlistImport";
+import { YouTubePlaylistReader, importLimit, videoIdPattern } from "./services/youtubePlaylist";
 import { app, dialog, ipcMain, shell } from "electron";
 import type { IpcMainInvokeEvent } from "electron";
 import nodeFs from "node:fs";
@@ -652,6 +654,23 @@ export function installIpcHandlers(context: IpcContext): void {
 
   handle("updates:installed-release:dismiss", async () => context.updateService.dismissInstalledRelease());
 
+  const downloader = path.join(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), "data"), "player-tools", "yt-dlp.exe");
+  const importer = new PlaylistImporter(context.database, new YouTubePlaylistReader(downloader));
+  const session = z.object({ session: z.string().uuid() });
+  const videoId = z.string().regex(videoIdPattern);
+  handle("hololive:playlist-import:scan", (_event, payload) => {
+    const input = session.extend({input:z.string().trim().min(1).max(1000000)}).parse(payload);
+    return importer.scan(input.session,input.input);
+  });
+  handle("hololive:playlist-import:progress", (_event, payload) => importer.progress(session.parse(payload).session));
+  handle("hololive:playlist-import:cancel", (_event, payload) => importer.cancel(session.parse(payload).session));
+  handle("hololive:playlist-import:save", (_event, payload) => importer.save(session.extend({
+    choices: z.array(z.object({id:videoId, target:videoId, custom:z.object({
+      title:z.string().trim().min(1).max(500), owner:z.string().min(1).max(200), topic:z.enum(["Original_Song","Music_Cover"])
+    }).optional()})).min(1).max(importLimit),
+    newName:z.string().trim().max(120), playlists:z.array(z.string().min(1).max(200)).max(500), favorites:z.boolean()
+  }).parse(payload)));
+
   handle("player:download", async (_event, payload) => {
     const {videoId, kind, title} = z.object({
       videoId: z.string().regex(/^[\w-]{11}$/), title: z.string(), kind: z.enum(["mp3", "thumbnail"])
@@ -670,7 +689,7 @@ export function installIpcHandlers(context: IpcContext): void {
     if (result.canceled || !result.filePath) return {saved: false};
     const root = app.getAppPath();
     await downloadPlayerMedia(videoId, kind, result.filePath, {
-      downloader: path.join(app.isPackaged ? process.resourcesPath : path.join(root, "data"), "player-tools", "yt-dlp.exe"),
+      downloader,
       encoder: path.join(app.isPackaged ? root + ".unpacked" : root, "node_modules/@ffmpeg-installer/win32-x64/ffmpeg.exe")
     });
     context.database.setSetting(PLAYER_DOWNLOAD_DIRECTORY, path.dirname(result.filePath));

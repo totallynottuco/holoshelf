@@ -1,3 +1,4 @@
+import type { PlaylistScan, PlaylistCommit, PlaylistResult, PlaylistProgress } from "./playlistImport";
 import type {
   AppBootstrap,
   CatalogItem,
@@ -530,6 +531,7 @@ export interface HololiveUndoApplyRequest {
 }
 
 export type HololiveUndoKind =
+  | "playlist-import"
   | "music-exclusion"
   | "custom-song-delete"
   | "playlist-item-remove"
@@ -544,6 +546,10 @@ export interface HololiveUndoApplyResponse {
 }
 
 export interface IpcChannelMap {
+  "hololive:playlist-import:scan": { request: { session: string; input: string }; response: PlaylistScan };
+  "hololive:playlist-import:progress": { request: { session: string }; response: PlaylistProgress | null };
+  "hololive:playlist-import:cancel": { request: { session: string }; response: void };
+  "hololive:playlist-import:save": { request: PlaylistCommit; response: PlaylistResult };
   "app:bootstrap": {
     request: null;
     response: AppBootstrap;

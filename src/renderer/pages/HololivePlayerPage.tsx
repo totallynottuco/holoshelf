@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, Download, FileMusic, ImageDown, ListMusic, ListPlus,
-  Maximize2, PanelLeftOpen, Pencil, Play, Plus, Save, Search, Shuffle, SlidersHorizontal, Trash2, X
+  Maximize2, PanelLeftOpen, Pencil, Play, Plus, Save, Search, Shuffle, SlidersHorizontal, Trash2, X, ListVideo
 } from "lucide-react";
 import type {
   HololiveIdol,
@@ -25,6 +25,7 @@ import { useDismissableLayer } from "../lib/useDismissableLayer";
 import { useHololivePlayer } from "../player/HololivePlayerContext";
 import { PlayerTransport, type PlayerLayout } from "../player/PlayerTransport";
 import { PlayerSplit } from "../player/PlayerSplit";
+import { PlaylistImport } from "../player/PlaylistImport";
 import { Cover, PlaylistArt, PlayerPopover, SongItemList, SongLabel, TrackButtons, thumbnail } from "../player/PlayerSongs";
 import "./HololivePlayerPage.css";
 
@@ -90,6 +91,7 @@ export function HololivePlayerPage() {
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
   const [expandedPlaylistId, setExpandedPlaylistId] = useState<string | null>(null);
   const [creatingPlaylist, setCreatingPlaylist] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [playlistNameDraft, setPlaylistNameDraft] = useState("");
   const [renamingPlaylistId, setRenamingPlaylistId] = useState<string | null>(null);
   const [playlistRenameDraft, setPlaylistRenameDraft] = useState("");
@@ -138,7 +140,7 @@ export function HololivePlayerPage() {
   }, [currentVideoId, layout]);
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey ||
+      if (importing || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey ||
         (event.target instanceof HTMLElement && event.target.closest("input,textarea,select,[contenteditable=true]"))) return;
       if (event.key === "/") {
         event.preventDefault();
@@ -149,7 +151,7 @@ export function HololivePlayerPage() {
     }
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [filters]);
+  }, [filters, importing]);
   useDismissableLayer({
     enabled: talentFilterOpen,
     ref: talentFilterRef,
@@ -714,6 +716,8 @@ export function HololivePlayerPage() {
     const disabled = !playlist.items?.some(item => item.available);
     return (
       <div className="hololive-playlist-row-actions">
+        {expandedPlaylistId===playlist.id && <button type="button" aria-label={"Import from YouTube into "+playlist.name}
+          onClick={()=>setImporting(true)}><ListVideo/></button>}
         <button type="button" disabled={disabled} onClick={() => void playPlaylistItem(playlist.id)}
           title="Play playlist" aria-label={"Play " + playlist.name}><Play fill="currentColor" /></button>
         <button type="button" onClick={() => void shufflePlaylist(playlist)} disabled={disabled}
@@ -1035,9 +1039,12 @@ export function HololivePlayerPage() {
           </section>}
 
           {tab === "Playlists" && <section ref={playlistPanel} className="hololive-playlist-panel" aria-label="Saved playlists">
-            {!expandedPlaylistId && <div className="hs-actions">
+            {!expandedPlaylistId && <div className="hs-actions pi-actions">
               <span>{data?.playlists.length ?? 0} playlists</span>
               <div className="hs-spacer" />
+              <button type="button" className="hs-text" aria-label="Import from YouTube" onClick={()=>setImporting(true)}>
+                <ListVideo/> Import
+              </button>
               <button type="button" className="hs-text" title="Create playlist" onClick={startCreatePlaylist}>
                 <Plus /> New playlist
               </button>
@@ -1080,6 +1087,9 @@ export function HololivePlayerPage() {
           </section>}
         </section>
       </PlayerSplit>
+      {importing && <PlaylistImport talents={talents} playlists={data?.playlists ?? []} destination={expandedPlaylistId}
+        refresh={()=>{void loadPlayerData(); refreshLibrary();}}
+        close={id=>{setImporting(false); if (id) {setSelectedPlaylistId(id);setExpandedPlaylistId(id);}}}/>}
     </section>
   );
 }
