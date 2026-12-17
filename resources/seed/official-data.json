@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "version": "2026-12-15T132615Z",
-  "generatedAt": "2026-12-15T13:28:55.053Z",
+  "version": "2026-12-16T145751Z",
+  "generatedAt": "2026-12-16T15:00:28.922Z",
   "seedDatabase": "holoshelf-template.sqlite",
-  "musicRows": 3150,
+  "musicRows": 3151,
   "idols": 78,
   "imageFiles": 308,
   "artifactFiles": 6

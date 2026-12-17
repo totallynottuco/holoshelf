@@ -1,6 +1,6 @@
 {
   "name": "holoshelf",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "description": "Windows-only personal Hololive catalog, music, talent, and bracket shelf.",
   "main": "dist-electron/electron/main.js",
   "scripts": {
@@ -110,7 +110,7 @@
       }
     ],
     "releaseInfo": {
-      "releaseNotes": "Holoshelf now cleans up leftover records from deleted brackets and songs once on startup. It saves a local recovery copy before committing any cleanup. Saved brackets, playlists, favorites and personal notes stay intact. Deleted brackets no longer keep outdated songs in the library."
+      "releaseNotes": "Holoshelf now refreshes view counts and release dates for imported videos that match the official catalog. Verified duplicate uploads share one playlist entry, with the original import kept as a fallback. Distinct recordings and custom talents stay separate. Playlist shuffle plays each song once per pass, and the list follows the current song."
     },
     "win": {
       "icon": "ico.ico",
