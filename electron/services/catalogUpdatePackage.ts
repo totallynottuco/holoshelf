@@ -27,6 +27,8 @@ export async function validateCatalogDatabase(data: Uint8Array, manifest: Catalo
     const settings = select("SELECT key,value FROM settings");
     if (settings.some(row => row.key === BRACKET_PRESETS_SETTING || /apikey|api_key|token|secret/i.test(String(row.key)))) throw new Error("Catalog contains private settings");
     if (settings.find(row => row.key === "hololive.officialDataVersion")?.value !== manifest.version) throw new Error("Catalog database version does not match");
+    if (select("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hololive_music_catalog_links'").length &&
+        select("SELECT 1 FROM hololive_music_catalog_links LIMIT 1").length) throw new Error("Catalog contains personal import links");
     for (const [table, where] of [
       ["hololive_idols", " WHERE source='custom'"], ["hololive_music_videos", " WHERE source_kind='user'"],
       ...["lists", "list_items", "hololive_playlist_entries", "hololive_music_marker_keys", "hololive_music_playlists",

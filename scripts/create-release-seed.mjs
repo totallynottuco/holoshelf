@@ -194,6 +194,7 @@ runIfTable("lists", "DELETE FROM lists;");
 runIfTable("covers", "DELETE FROM covers;");
 
 runIfTable("hololive_music_marker_keys", "DELETE FROM hololive_music_marker_keys;");
+runIfTable("hololive_music_catalog_links", "DELETE FROM hololive_music_catalog_links;");
 runIfTable("hololive_music_exclusions", "DELETE FROM hololive_music_exclusions;");
 runIfTable("hololive_music_playlist_items", "DELETE FROM hololive_music_playlist_items;");
 runIfTable("hololive_music_playlists", "DELETE FROM hololive_music_playlists;");

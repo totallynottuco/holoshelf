@@ -79,8 +79,9 @@ describe("release statistics coverage", () => {
       personal.db.run("INSERT INTO hololive_music_videos VALUES ('full', 'official', 1), ('custom', 'user', 1)");
       personal.db.run("INSERT INTO hololive_music_duplicate_removals VALUES ('variant', 'intermediate'), ('intermediate', 'full')");
       personal.db.run("INSERT INTO hololive_music_video_stats VALUES ('full', 200, ?)", [old]);
-      expect(verifyInstalledMusicStats(seed.reader, personal.reader).mismatchedVideoIds).toEqual(['variant']);
+      expect(verifyInstalledMusicStats(seed.reader, personal.reader).mismatchedVideoIds).toEqual(['variant','custom']);
       personal.db.run("UPDATE hololive_music_video_stats SET fetched_at=?", [fresh]);
+      personal.db.run("INSERT INTO hololive_music_video_stats VALUES ('custom', 100, ?)", [fresh]);
       expect(verifyInstalledMusicStats(seed.reader, personal.reader)).toMatchObject({
         deduplicatedVideos: 1, userOwnedVideos: 1, mismatchedVideoIds: []
       });

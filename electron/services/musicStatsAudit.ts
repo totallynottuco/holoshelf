@@ -66,8 +66,8 @@ export function verifyInstalledMusicStats(seed: StatsReader, personal: StatsRead
     Number.isFinite(Date.parse(saved.fetched_at)) && saved.fetched_at >= timestamp);
   for (const row of expected) {
     if (exclusions.has(row.youtube_video_id)) { excludedVideos += 1; continue; }
-    if (userVideos.has(row.youtube_video_id)) { userOwnedVideos += 1; continue; }
-    if (!activeVideos.has(row.youtube_video_id)) {
+    const imported = userVideos.has(row.youtube_video_id);
+    if (!imported && !activeVideos.has(row.youtube_video_id)) {
       let keptId = duplicates.get(row.youtube_video_id);
       const visited = new Set([row.youtube_video_id]);
       while (keptId && !activeVideos.has(keptId) && !visited.has(keptId)) {
@@ -83,6 +83,8 @@ export function verifyInstalledMusicStats(seed: StatsReader, personal: StatsRead
     if (!validAt(saved, row.fetched_at) || !saved ||
         (saved.fetched_at === row.fetched_at && saved.view_count !== row.view_count)) {
       mismatchedVideoIds.push(row.youtube_video_id);
+    } else if (imported) {
+      userOwnedVideos += 1;
     } else {
       // A user's later manual refresh is valid even if YouTube revised a count down.
       verifiedVideos += 1;

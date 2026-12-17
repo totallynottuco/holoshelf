@@ -160,7 +160,7 @@ export function SongLabel({ row, fallback }: { row?: HololiveMusicRow | null; fa
     <>
       <span className="hs-song-label">
         <strong title={title}>{title}</strong>
-        <small>{row?.sourceKind === "user" && <em>Custom</em>}{parts?.channelName || "Unavailable"}</small>
+        <small>{row?.sourceKind === "user" && !row.catalogMatch && <em>Custom</em>}{parts?.channelName || "Unavailable"}</small>
       </span>
       <span className="hs-song-details">{parts?.date}<small>{parts?.views}</small></span>
       <span className="hs-duration" title={[parts?.date, parts?.views].filter(Boolean).join(" · ")}>{parts?.duration}</span>

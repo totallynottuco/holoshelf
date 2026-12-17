@@ -1397,7 +1397,16 @@ const MIGRATIONS = [
       PRIMARY KEY(youtube_video_id,basis,source_url)
     );
   ` },
-  { version: 39, migrate: cleanLegacyOrphans }
+  { version: 39, migrate: cleanLegacyOrphans },
+  { version: 40, sql: `
+    CREATE TABLE hololive_music_catalog_links (
+      youtube_video_id TEXT PRIMARY KEY REFERENCES hololive_music_videos(youtube_video_id) ON DELETE CASCADE,
+      catalog_video_id TEXT NOT NULL
+    );
+    INSERT OR IGNORE INTO settings (key,value,updated_at)
+      SELECT 'internal.catalogImportsVersion','pending',strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      WHERE EXISTS (SELECT 1 FROM hololive_music_videos WHERE item_id LIKE 'youtube:%');
+  ` }
 ];
 
 export interface DatabaseServiceOptions {
@@ -2447,6 +2456,7 @@ export class DatabaseService {
       marker_key: string;
       marker: HololiveMusicMarker | null;
       source_kind: HololiveMusicSourceKind | null;
+      catalog_match: number;
       updated_at: string;
     }>(
       `SELECT v.youtube_video_id, v.idol_id, v.title, v.song_name, v.canonical_song_key, v.canonical_performance_key,
@@ -2460,6 +2470,9 @@ export class DatabaseService {
               COALESCE(NULLIF(v.canonical_performance_key, ''), 'video:' || v.youtube_video_id) AS marker_key,
               COALESCE(cm.marker, vm.marker) AS marker,
               COALESCE(v.source_kind, 'official') AS source_kind,
+              ${this.tableExists("hololive_music_catalog_links") ? `v.source_kind = 'user' AND EXISTS (
+                SELECT 1 FROM hololive_music_catalog_links l
+                WHERE l.youtube_video_id=v.youtube_video_id AND l.catalog_video_id=v.youtube_video_id)` : "0"} AS catalog_match,
               v.updated_at
        FROM hololive_music_videos v
        LEFT JOIN hololive_channels c ON c.id = v.channel_id
@@ -2505,20 +2518,21 @@ export class DatabaseService {
       markerKey: row.marker_key,
       marker: row.marker,
       sourceKind: row.source_kind === "user" ? "user" : "official",
+      ...(row.catalog_match ? { catalogMatch: true } : {}),
       updatedAt: row.updated_at
     }));
   }
 
   private releaseDateCache: Map<string, MusicReleaseDateEvidence> | null = null;
 
-  upsertHololiveMusicReleaseDates(facts: readonly MusicReleaseDateEvidence[]): void {
+  upsertHololiveMusicReleaseDates(facts: readonly MusicReleaseDateEvidence[], exactImports?: ReadonlySet<string>): void {
     const userIds = new Set(this.select<{ youtube_video_id: string }>("SELECT youtube_video_id FROM hololive_music_videos WHERE source_kind='user'").map(row => row.youtube_video_id));
     const work = () => {
       for (const fact of facts) {
         if (!fact.youtubeVideoId.trim() || !isCalendarDate(fact.releaseDate) ||
             !["official_release", "youtube_release", "recording_upload"].includes(fact.basis) ||
             !/^https:\/\//.test(fact.sourceUrl)) throw new Error("Invalid song release-date evidence");
-        if (userIds.has(fact.youtubeVideoId)) continue;
+        if (userIds.has(fact.youtubeVideoId) && !exactImports?.has(fact.youtubeVideoId)) continue;
         this.run(`INSERT INTO hololive_music_release_dates (youtube_video_id,release_date,basis,source_url,updated_at)
           VALUES (?,?,?,?,?) ON CONFLICT(youtube_video_id,basis,source_url) DO UPDATE SET
           release_date=excluded.release_date,updated_at=excluded.updated_at WHERE excluded.release_date<release_date`,
@@ -2638,6 +2652,12 @@ export class DatabaseService {
       throw new Error("A YouTube video ID is required");
     }
     const markerKeys = this.getHololiveMusicMarkerKeysForVideo(youtubeVideoId);
+    // Keep a retained alternate in sync with explicit changes, including clearing a favorite.
+    for (const linked of this.linkedMusicImports(youtubeVideoId)) {
+      for (const key of this.getHololiveMusicMarkerKeysForVideo(linked)) {
+        if (!markerKeys.includes(key)) markerKeys.push(key);
+      }
+    }
     const primaryMarkerKey = markerKeys[0] ?? this.getHololiveMusicVideoMarkerKey(null, youtubeVideoId);
 
     if (this.getHololiveMusicExclusionSet().has(youtubeVideoId)) {
@@ -2724,6 +2744,8 @@ export class DatabaseService {
             )
           : this.selectTableRows("source_refs", "WHERE source_id = 'holodex' AND source_key = ?", [id]),
       musicVideos: this.selectTableRows("hololive_music_videos", "WHERE youtube_video_id = ?", [id]),
+      catalogLinks: this.tableExists("hololive_music_catalog_links")
+        ? this.selectTableRows("hololive_music_catalog_links", "WHERE youtube_video_id = ?", [id]) : [],
       detailCache: this.selectTableRows("hololive_music_detail_cache", "WHERE youtube_video_id = ?", [id]),
       stats: this.selectTableRows("hololive_music_video_stats", "WHERE youtube_video_id = ?", [id]),
       duplicateRemovals: this.selectTableRows(
@@ -2745,6 +2767,7 @@ export class DatabaseService {
       this.insertOrReplaceRows("item_tags", snapshot.itemTags);
       this.insertOrReplaceRows("hololive_music_detail_cache", snapshot.detailCache);
       this.insertOrReplaceRows("hololive_music_videos", snapshot.musicVideos);
+      this.insertOrReplaceRows("hololive_music_catalog_links", snapshot.catalogLinks);
       this.insertOrReplaceRows("hololive_music_video_stats", snapshot.stats);
       this.insertOrReplaceRows("hololive_music_duplicate_removals", snapshot.duplicateRemovals);
       this.insertOrReplaceRows("hololive_music_marker_keys", snapshot.markerKeys);
@@ -3027,7 +3050,10 @@ export class DatabaseService {
       };
     }
 
-    const replacement = this.findHololiveMusicUnavailableReplacement(row);
+    const fallback = this.linkedMusicImports(youtubeVideoId)[0];
+    const replacement = fallback
+      ? this.select<HololiveStoredMusicDuplicateRow>("SELECT * FROM hololive_music_videos WHERE youtube_video_id=?", [fallback])[0]
+      : this.findHololiveMusicUnavailableReplacement(row);
     const replacementYoutubeVideoId = replacement?.youtube_video_id ?? null;
 
     if (input.createBackup !== false) {
@@ -3036,6 +3062,7 @@ export class DatabaseService {
     this.transaction(() => {
       this.deferHololiveMusicVideo({ ...input, createBackup: false });
       if (replacementYoutubeVideoId) {
+        if (fallback) this.restoreLinkedMusicImport(fallback);
         this.transferHololiveMusicReferencesBetweenVideos(youtubeVideoId, replacementYoutubeVideoId);
         this.transferHololiveMusicMarkersBetweenVideos(youtubeVideoId, replacementYoutubeVideoId);
       }
@@ -3305,6 +3332,8 @@ export class DatabaseService {
       itemTags: itemIds.length > 0 ? this.selectTableRows("item_tags", `WHERE item_id IN (${itemPlaceholders})`, itemIds) : [],
       trackedEntries: itemIds.length > 0 ? this.selectTableRows("tracked_entries", `WHERE item_id IN (${itemPlaceholders})`, itemIds) : [],
       musicVideos: this.selectTableRows("hololive_music_videos", "WHERE youtube_video_id = ?", [id]),
+      catalogLinks: this.tableExists("hololive_music_catalog_links")
+        ? this.selectTableRows("hololive_music_catalog_links", "WHERE youtube_video_id = ?", [id]) : [],
       detailCache: this.selectTableRows("hololive_music_detail_cache", "WHERE youtube_video_id = ?", [id]),
       stats: this.selectTableRows("hololive_music_video_stats", "WHERE youtube_video_id = ?", [id]),
       duplicateRemovals: this.selectTableRows(
@@ -3326,6 +3355,7 @@ export class DatabaseService {
       this.insertOrReplaceRows("item_tags", snapshot.itemTags);
       this.insertOrReplaceRows("tracked_entries", snapshot.trackedEntries);
       this.insertOrReplaceRows("hololive_music_videos", snapshot.musicVideos);
+      this.insertOrReplaceRows("hololive_music_catalog_links", snapshot.catalogLinks);
       this.insertOrReplaceRows("hololive_music_detail_cache", snapshot.detailCache);
       this.insertOrReplaceRows("hololive_music_video_stats", snapshot.stats);
       this.insertOrReplaceRows("hololive_music_duplicate_removals", snapshot.duplicateRemovals);
@@ -3392,6 +3422,114 @@ export class DatabaseService {
     })[0];
   }
 
+  private linkedMusicImports(videoId: string): string[] {
+    if (!this.tableExists("hololive_music_catalog_links")) return [];
+    return this.select<{ youtube_video_id: string }>(
+      `SELECT l.youtube_video_id FROM hololive_music_catalog_links l
+       JOIN hololive_music_videos v ON v.youtube_video_id=l.youtube_video_id
+       WHERE l.catalog_video_id=? AND l.youtube_video_id!=? AND v.source_kind='user'
+         AND NOT EXISTS (SELECT 1 FROM hololive_music_exclusions e WHERE e.youtube_video_id=l.youtube_video_id)
+         AND NOT EXISTS (SELECT 1 FROM settings s WHERE s.key=? || l.youtube_video_id)
+       ORDER BY l.youtube_video_id`, [videoId, videoId, HOLOLIVE_MUSIC_AVAILABILITY_DEFERRED_PREFIX]
+    ).map(row => row.youtube_video_id);
+  }
+
+  private restoreLinkedMusicImport(videoId: string): void {
+    this.run("DELETE FROM hololive_music_catalog_links WHERE youtube_video_id=?", [videoId]);
+    this.run("UPDATE hololive_music_videos SET official_catalog_active=1 WHERE youtube_video_id=? AND source_kind='user'", [videoId]);
+  }
+
+  /** Runs in the catalog transaction. An import remains editable and recoverable
+   * even while another upload represents it in the library and player. */
+  reconcileHololiveMusicImports(exact: ReadonlySet<string>, reports: ReadonlyMap<string, string>): void {
+    const previous = new Map(this.select<{ youtube_video_id: string; catalog_video_id: string }>(
+      "SELECT * FROM hololive_music_catalog_links").map(r => [r.youtube_video_id, r.catalog_video_id]));
+    const ids = new Set([...reports.keys(), ...reports.values(), ...previous.keys(), ...previous.values()]);
+    type Candidate = HololiveStoredMusicDuplicateRow & {
+      source_kind: string; item_id: string; official_catalog_active: number; participant_idol_ids_json: string;
+    };
+    const candidates = new Map(this.select<Candidate>(
+      `SELECT v.*, d.song_names_json FROM hololive_music_videos v
+       LEFT JOIN hololive_music_detail_cache d USING(youtube_video_id)
+       WHERE v.youtube_video_id IN (SELECT value FROM json_each(?))
+         AND NOT EXISTS (SELECT 1 FROM hololive_music_exclusions e WHERE e.youtube_video_id=v.youtube_video_id)
+         AND NOT EXISTS (SELECT 1 FROM settings s WHERE s.key=? || v.youtube_video_id)`,
+      [JSON.stringify([...ids]), HOLOLIVE_MUSIC_AVAILABILITY_DEFERRED_PREFIX]
+    ).map(row => [row.youtube_video_id, row]));
+    const customTalents = new Set(this.select<{ id: string }>("SELECT id FROM hololive_idols WHERE source='custom'").map(r => r.id));
+    const performers = (row: Candidate) => this.parseJsonStringArray(row.participant_idol_ids_json).sort();
+    const eligible = (source: Candidate, target: Candidate) => {
+      if (source.source_kind !== "user" || !source.item_id.startsWith("youtube:") ||
+          target.source_kind !== "official" || !target.official_catalog_active || source.topic_id !== target.topic_id ||
+          !this.hasCompatibleStoredHololiveMusicRecording(source, target)) return false;
+      const cast = performers(source);
+      if (!cast.length || cast.some(id => customTalents.has(id)) || cast.join("+") !== performers(target).join("+")) return false;
+      const edition = (row: Candidate) => {
+        const text = normalizeHololiveMusicText(`${row.title} ${row.song_name ?? ""}`);
+        return hasHololiveLowPriorityVersionMarker(text) ||
+          /\b(?:live|acoustic|piano|remix|instrumental|karaoke|concert|tour|repaint|alternate|arrange(?:ment)?|ver(?:sion)?)\b|ライブ|アコースティック|リミックス|アレンジ|弾き語り|別録音/iu.test(text);
+      };
+      if (edition(source) || edition(target)) return false;
+      const names = (row: Candidate) => (row.song_name || row.title).split(/\s+[/／]\s+/u)
+        .map(buildNormalizedHololiveMusicKey).filter(Boolean);
+      const aliases = names(target);
+      return names(source).some(name => aliases.includes(name));
+    };
+    const next = new Map([...exact].map(id => [id, id]));
+    for (const [from, to] of reports) {
+      if (exact.has(from)) continue;
+      const source = candidates.get(from);
+      const target = candidates.get(to);
+      const old = previous.get(from);
+      if (!source || !target || (!source.official_catalog_active && (!old || old === from)) || !eligible(source, target)) continue;
+      if (old !== to || source.official_catalog_active) {
+        if (!this.copyImportedMusicMarker(from, to)) continue;
+        if (old && old !== from && old !== to && !candidates.get(old)?.official_catalog_active) {
+          this.transferHololiveMusicReferencesBetweenVideos(old, to);
+        }
+        this.transferHololiveMusicReferencesBetweenVideos(from, to);
+        this.copyHololiveMusicTracking(from, to);
+        this.run("UPDATE hololive_music_videos SET official_catalog_active=0 WHERE youtube_video_id=?", [from]);
+      }
+      next.set(from, to);
+    }
+    for (const [from, to] of previous) {
+      if (next.get(from) === to) continue;
+      if (from === to || (next.has(from) && !exact.has(from)) || candidates.get(from)?.source_kind !== "user") {
+        this.run("DELETE FROM hololive_music_catalog_links WHERE youtube_video_id=?", [from]);
+        continue;
+      }
+      this.restoreLinkedMusicImport(from);
+      if (!candidates.get(to)?.official_catalog_active) this.transferHololiveMusicReferencesBetweenVideos(to, from);
+    }
+    for (const [from, to] of next) {
+      if (previous.get(from) !== to) this.run("INSERT INTO hololive_music_catalog_links VALUES (?,?)", [from, to]);
+    }
+  }
+
+  // Read the same marker and position as Favorites. Conflicting personal
+  // ratings are evidence that the user wants two independent entries.
+  private copyImportedMusicMarker(from: string, to: string): boolean {
+    const read = (id: string) => this.select<{
+      marker: string; favorite_position: number | null; created_at: string; updated_at: string;
+    }>(`SELECT m.* FROM hololive_music_videos v JOIN hololive_music_marker_keys m
+         ON m.marker_key IN (NULLIF(v.canonical_performance_key,''), 'video:' || v.youtube_video_id)
+         WHERE v.youtube_video_id=? ORDER BY (m.marker_key=v.canonical_performance_key) DESC LIMIT 1`, [id])[0];
+    const source = read(from);
+    if (!source) return true;
+    const target = read(to);
+    if (target && source.marker !== target.marker) return false;
+    const [primary] = this.getHololiveMusicMarkerKeysForVideo(to);
+    for (const key of new Set([primary, `video:${to}`])) {
+      this.run(`INSERT INTO hololive_music_marker_keys (marker_key,marker,created_at,updated_at,favorite_position)
+        VALUES (?,?,?,?,?) ON CONFLICT(marker_key) DO UPDATE SET favorite_position=excluded.favorite_position
+        WHERE marker='favorite' AND excluded.favorite_position IS NOT NULL
+          AND (favorite_position IS NULL OR favorite_position>excluded.favorite_position)`,
+      [key, source.marker, source.created_at, source.updated_at, source.favorite_position]);
+    }
+    return true;
+  }
+
   private transferHololiveMusicReferencesBetweenVideos(removedYoutubeVideoId: string, keptYoutubeVideoId: string): void {
     const removedId = removedYoutubeVideoId.trim();
     const keptId = keptYoutubeVideoId.trim();
@@ -3433,6 +3571,12 @@ export class DatabaseService {
           ? duplicatePlaylistRows.find((row) => row.removed_item_id === state.currentPlaylistItemId)
           : null;
 
+      // If both uploads were saved, keep the earlier slot and the surviving item's identity.
+      for (const pair of duplicatePlaylistRows) {
+        this.run(`UPDATE hololive_music_playlist_items SET position=MIN(position,
+          (SELECT position FROM hololive_music_playlist_items WHERE id=?)) WHERE id=?`,
+        [pair.removed_item_id, pair.kept_item_id]);
+      }
       this.run(
         `DELETE FROM hololive_music_playlist_items
          WHERE youtube_video_id = ?
@@ -3465,9 +3609,11 @@ export class DatabaseService {
         [keptId, keptTitle, keptUrl, removedId]
       );
 
-      if (state.currentYoutubeVideoId === removedId || currentPlaylistReplacement) {
+      const favoritePlaying = state.currentPlaylistId === HOLOLIVE_FAVORITES_PLAYLIST_ID &&
+        state.currentPlaylistItemId === `${HOLOLIVE_FAVORITES_PLAYLIST_ID}:${removedId}`;
+      if (state.currentYoutubeVideoId === removedId || currentPlaylistReplacement || favoritePlaying) {
         this.setHololiveMusicPlayerStateRow({
-          currentPlaylistItemId: currentPlaylistReplacement?.kept_item_id,
+          currentPlaylistItemId: favoritePlaying ? `${HOLOLIVE_FAVORITES_PLAYLIST_ID}:${keptId}` : currentPlaylistReplacement?.kept_item_id,
           currentYoutubeVideoId: keptId
         });
       }
@@ -4935,6 +5081,7 @@ export class DatabaseService {
        LEFT JOIN hololive_music_marker_keys cm ON cm.marker_key = NULLIF(v.canonical_performance_key, '')
        LEFT JOIN hololive_music_marker_keys vm ON vm.marker_key = 'video:' || v.youtube_video_id
        WHERE COALESCE(cm.marker, vm.marker) = 'favorite'
+         AND COALESCE(v.official_catalog_active, 1) = 1
          AND NOT EXISTS (
            SELECT 1 FROM hololive_music_exclusions e WHERE e.youtube_video_id = v.youtube_video_id
          )
@@ -12807,7 +12954,7 @@ export class DatabaseService {
     return removals.length;
   }
 
-  private retireHololiveMusicDuplicate(removedYoutubeVideoId: string, keptYoutubeVideoId: string): void {
+  private copyHololiveMusicTracking(removedYoutubeVideoId: string, keptYoutubeVideoId: string): boolean {
     type TrackedState = { item_id: string; status: string; rating: number | null; notes: string | null;
       started_at: string | null; completed_at: string | null; created_at: string; updated_at: string };
     const tracked = (id: string) => this.select<TrackedState>(
@@ -12828,6 +12975,11 @@ export class DatabaseService {
         preserveRemoved = true;
       }
     }
+    return preserveRemoved;
+  }
+
+  private retireHololiveMusicDuplicate(removedYoutubeVideoId: string, keptYoutubeVideoId: string): void {
+    let preserveRemoved = this.copyHololiveMusicTracking(removedYoutubeVideoId, keptYoutubeVideoId);
     const removedItemId = this.select<{ item_id: string }>(
       "SELECT item_id FROM hololive_music_videos WHERE youtube_video_id = ?", [removedYoutubeVideoId]
     )[0]?.item_id;
@@ -13426,7 +13578,9 @@ export class DatabaseService {
        FROM hololive_music_duplicate_removals
        WHERE ${sourceFilter}
          AND kept_youtube_video_id IS NOT NULL
-         AND kept_youtube_video_id != ''`,
+         AND kept_youtube_video_id != ''
+         AND NOT EXISTS (SELECT 1 FROM hololive_music_videos v
+           WHERE v.youtube_video_id = removed_youtube_video_id AND v.source_kind = 'user')`,
       [runId ?? updatedSince ?? ""]
     )).filter((row) => row.reason !== "official_audio_duplicate_of_mv" ||
       (verifiedVideoIds.has(row.removed_youtube_video_id) && verifiedVideoIds.has(row.kept_youtube_video_id ?? "")));

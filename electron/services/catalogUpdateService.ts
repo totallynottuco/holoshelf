@@ -3,7 +3,7 @@ import path from "node:path";
 import { gunzipSync } from "node:zlib";
 import { CATALOG_CHECK_INTERVAL_MS, CATALOG_MANIFEST_ASSET, CATALOG_REPOSITORY, appVersionAtLeast, parseCatalogUpdateManifest } from "../../src/shared/catalogUpdate";
 import { catalogHash, validateCatalogDatabase } from "./catalogUpdatePackage";
-import { mergeBundledOfficialData } from "./officialDataMergeService";
+import { CATALOG_IMPORTS_VERSION, mergeBundledOfficialData } from "./officialDataMergeService";
 import type { DatabaseService } from "./database";
 import type { AppPathSet } from "./appPaths";
 
@@ -144,7 +144,12 @@ export class CatalogUpdateService {
     const manifest = parseCatalogUpdateManifest(JSON.parse((await readBounded(response, 16_384)).toString()));
     if (this.disabled()) return "disabled";
     if (!appVersionAtLeast(this.options.appVersion, manifest.minAppVersion)) return "requires-app-update";
-    if ((database.getSettings()["hololive.officialDataVersion"] ?? "") >= manifest.version) return "current";
+    const settings = database.getSettings();
+    const localVersion = settings["hololive.officialDataVersion"] ?? "";
+    // An upgraded client may already have a newer silent catalog than the app
+    // bundle. Fetch that exact catalog once to recover its skipped import data.
+    if (localVersion > manifest.version ||
+        (localVersion === manifest.version && settings[CATALOG_IMPORTS_VERSION] !== "pending")) return "current";
     const payload = await get(manifest.database.url);
     if (!payload.ok) throw new Error(`Catalog database HTTP ${payload.status}`);
     const compressed = await readBounded(payload, manifest.database.bytes);

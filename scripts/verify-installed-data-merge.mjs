@@ -86,7 +86,10 @@ function readSnapshot(SQL) {
       customSongs: countIfPresent(database, "hololive_music_videos", " WHERE source_kind = 'user'", "source_kind"),
       markers: countIfPresent(database, "hololive_music_marker_keys"),
       playlists: countIfPresent(database, "hololive_music_playlists"),
-      playlistItems: countIfPresent(database, "hololive_music_playlist_items"),
+      playlistItems: tableExists(database, "hololive_music_playlist_items")
+        ? database.exec("SELECT playlist_id,youtube_video_id FROM hololive_music_playlist_items ORDER BY playlist_id,position")[0]?.values ?? [] : [],
+      importLinks: new Map(tableExists(database, "hololive_music_catalog_links")
+        ? database.exec("SELECT youtube_video_id,catalog_video_id FROM hololive_music_catalog_links")[0]?.values ?? [] : []),
       queueItems: countIfPresent(database, "hololive_music_queue_items"),
       tierBoards: countIfPresent(database, "hololive_tier_boards"),
       tierPlacements: countIfPresent(database, "hololive_tier_placements"),
@@ -112,13 +115,21 @@ function assertPersonalStatePreserved(before, after) {
     ["custom songs", "customSongs"],
     ["markers and ratings", "markers"],
     ["playlists", "playlists"],
-    ["playlist items", "playlistItems"],
     ["queue items", "queueItems"],
     ["tier boards", "tierBoards"],
     ["tier placements", "tierPlacements"],
     ["saved brackets", "brackets"],
     ["bracket archives", "archives"]
   ];
+
+  // A playlist containing both uploads can shrink by one. Require the
+  // surviving upload in that same playlist for every such collapse.
+  if (after.playlistItems.length < before.playlistItems.length) {
+    const survivors = new Set(after.playlistItems.map(([playlist,id]) => JSON.stringify([playlist,id])));
+    for (const [playlist,id] of before.playlistItems) {
+      if (!survivors.has(JSON.stringify([playlist,after.importLinks.get(id) ?? id]))) fail("Playlist item missing after update");
+    }
+  }
 
   for (const [label, key] of protectedCounts) {
     if (after[key] < before[key]) {

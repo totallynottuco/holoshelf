@@ -262,6 +262,8 @@ export interface HololiveMusicRow {
   markerKey: string;
   marker?: HololiveMusicMarker | null;
   sourceKind?: HololiveMusicSourceKind | null;
+  /** A personal import whose exact video is also in the official catalog. */
+  catalogMatch?: boolean;
   updatedAt: string;
 }
 

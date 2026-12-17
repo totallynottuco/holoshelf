@@ -179,6 +179,123 @@ function upsertCustomTalent(database: DatabaseService): string {
   return database.upsertHololiveCustomTalent(preview).idol.id;
 }
 
+describe("personal imports in the official catalog", () => {
+  const source = "a1b2c3d4e5f";
+  const target = "official-kept";
+  const imported = {
+    youtubeUrl: `https://youtu.be/${source}`, title: "Updated Official Song", songName: "Updated Official Song",
+    ownerIdolIds: ["tokino-sora"], featuredIdolIds: [], topicId: "Original_Song" as const,
+    publishedAt: "2026-01-01", durationSeconds: 181, viewCount: 91, fetchedAt: "2026-01-01T00:00:00.000Z"
+  };
+  async function setup() {
+    const user = await createTempDatabase("holoshelf-import-reconciliation-");
+    const seedDirectory = await createSeedDirectory("2026-06-30");
+    const seed = new DatabaseService(path.join(seedDirectory, "holoshelf-template.sqlite"));
+    await seed.init();
+    const db = user.database;
+    db.upsertHololiveCustomSong(imported);
+    const report = (id: string, to = target) => seed.run(
+      `INSERT INTO hololive_music_duplicate_removals
+       (removed_youtube_video_id,removed_title,kept_youtube_video_id,reason,updated_at)
+       VALUES (?, 'Updated Official Song', ?, 'topic_duplicate_of_non_topic','2026-06-30')`, [id, to]);
+    report(source);
+    const merge = async (version = "2026-06-30") => {
+      seed.flush();
+      fs.writeFileSync(path.join(seedDirectory, "official-data.json"), JSON.stringify({version}));
+      return mergeBundledOfficialData({database: db, paths: {...user, seedDirectory}, isPackaged: true});
+    };
+    return {db, seed, merge, report};
+  }
+
+  it("reconciles an existing catalog once, retaining custom fields, credits, dates and the freshest stats", async () => {
+    const {db, seed, merge} = await setup();
+    db.setSetting("hololive.officialDataVersion", "2026-06-30");
+    db.upsertHololiveCustomSong({...imported, title: "My title", featuredIdolIds:["azki"]});
+    seed.run("DELETE FROM hololive_music_duplicate_removals WHERE removed_youtube_video_id=?", [source]);
+    seed.importHolodexMusicArtifacts(createBundle([{youtubeVideoId:source, title:"New MV", songName:"Separate Song"}]));
+    seed.upsertHololiveMusicVideoStats([{youtubeVideoId:source, viewCount:123, fetchedAt:"2026-06-20T00:00:00.000Z"}]);
+    seed.upsertHololiveMusicReleaseDates([{youtubeVideoId:source, releaseDate:"2025-12-12", basis:"official_release",sourceUrl:"https://example.com/music"}]);
+    expect((await merge()).status).toBe("merged");
+    expect(db.listHololiveMusicRows({youtubeVideoIds:[source]})[0]).toMatchObject({
+      title:"My title", featuredIdolIds:["azki"], catalogMatch:true, sourceKind:"user",
+      durationSeconds:180, viewCount:123, releaseDate:"2025-12-12"
+    });
+    expect((await merge()).reason).toBe("current-version");
+    db.upsertHololiveMusicVideoStats([{youtubeVideoId:source, viewCount:456, fetchedAt:"2026-07-05T00:00:00.000Z"}]);
+    await merge("2026-07-01");
+    expect(db.listHololiveMusicRows({youtubeVideoIds:[source]})[0]).toMatchObject({viewCount:456, catalogMatch:true});
+  });
+
+  it("keeps the earlier playlist slot, active item, queue, tracking, and later user changes across repeated merges", async () => {
+    const {db, merge} = await setup();
+    db.importHolodexMusicArtifacts(createBundle([
+      {youtubeVideoId:target,title:"Updated Official Title",songName:imported.songName},
+      {youtubeVideoId:"middle",title:"Middle",songName:"Middle"}
+    ]));
+    const list = db.createHololiveMusicPlaylist("Mix").playlists[1];
+    db.addHololiveMusicPlaylistItems({playlistId:list.id, youtubeVideoIds:[source,"middle",target]});
+    db.addHololiveMusicQueueItem({youtubeVideoId:source,placement:"end"});
+    db.playHololiveMusicPlaylist({playlistId:list.id});
+    db.setHololiveMusicMarker({youtubeVideoId:source, marker:"favorite"});
+    db.run("UPDATE tracked_entries SET notes='keep',rating=9 WHERE item_id=?", [`youtube:${source}`]);
+    await merge();
+    const player = db.getHololiveMusicPlayerData();
+    expect(player.playlists[1].items.map(i=>i.youtubeVideoId)).toEqual([target,"middle"]);
+    expect(player.state).toMatchObject({currentPlaylistItemId:player.playlists[1].items[0].id,currentYoutubeVideoId:target});
+    expect(player.queue[0].youtubeVideoId).toBe(target);
+    expect(player.playlists[0].items.map(i=>i.youtubeVideoId)).toEqual([target]);
+    expect(db.select("SELECT notes,rating FROM tracked_entries WHERE notes='keep'")).toEqual(
+      [{notes:"keep",rating:9},{notes:"keep",rating:9}]);
+    db.setHololiveMusicMarker({youtubeVideoId:target,marker:null});
+    await merge("2026-07-01");
+    expect(db.getHololiveMusicPlayerData().playlists[0].items).toHaveLength(0);
+    const result = db.markHololiveMusicVideoUnavailable({youtubeVideoId:target,createBackup:false});
+    expect(result.replacementYoutubeVideoId).toBe(source);
+    expect(result.data.currentItem?.youtubeVideoId).toBe(source);
+    expect(result.data.playlists[0].items).toHaveLength(0);
+    expect(db.select("PRAGMA foreign_key_check")).toEqual([]);
+  });
+
+  it("switches active Favorites to the preferred ID, and back if the catalog drops the video", async () => {
+    const {db, seed, merge} = await setup();
+    db.setHololiveMusicMarker({youtubeVideoId:source,marker:"favorite"});
+    db.playHololiveMusicPlaylist({playlistId:"system:favorites"});
+    await merge();
+    expect(db.getHololiveMusicPlayerData().state).toMatchObject({currentPlaylistItemId:`system:favorites:${target}`,currentYoutubeVideoId:target});
+    seed.run("DELETE FROM hololive_music_videos WHERE youtube_video_id=?",[target]);
+    await merge("2026-07-01");
+    expect(db.getHololiveMusicPlayerData().currentItem?.youtubeVideoId).toBe(source);
+  });
+
+  it("rejects unsafe reports including separate recordings, custom talents, mismatched credits and edits", async () => {
+    const {db, report, merge} = await setup();
+    const variations = [
+      {title:"Updated Official Song (2025 ver.)"}, {title:"Updated Official Song Live"},
+      {title:"Updated Official Song acoustic"}, {title:"Updated Official Song Remix"},
+      {durationSeconds:90}, {durationSeconds:null}, {featuredIdolIds:["azki"]},
+      {ownerIdolIds:[upsertCustomTalent(db)]}, {songName:"Another Song"}, {topicId:"Music_Cover" as const}
+    ];
+    const ids = variations.map((changes, index) => {
+      const id = `customsong${index}`;
+      db.upsertHololiveCustomSong({...imported, ...changes, youtubeUrl:`https://youtu.be/${id}`});
+      report(id);
+      return id;
+    });
+    await merge();
+    expect(db.listHololiveMusicRows({youtubeVideoIds:ids}, true)).toHaveLength(ids.length);
+    expect(db.listHololiveMusicRows({youtubeVideoIds:[source]})).toHaveLength(0);
+  });
+
+  it.each(["excluded","deferred"])("keeps the playable import when the official upload is %s", async reason => {
+    const {db,merge} = await setup();
+    db.importHolodexMusicArtifacts(createBundle([{youtubeVideoId:target,title:imported.title,songName:imported.songName}]));
+    if (reason==="excluded") db.excludeHololiveMusicVideo({youtubeVideoId:target});
+    else db.deferHololiveMusicVideo({youtubeVideoId:target,createBackup:false});
+    await merge();
+    expect(db.listHololiveMusicRows({youtubeVideoIds:[source,target]}).map(r=>r.youtubeVideoId)).toEqual([source]);
+  });
+});
+
 describe("mergeBundledOfficialData", () => {
   it("reapplies current cleanup rules after importing a stale bundled seed", async () => {
     const user = await createTempDatabase("holoshelf-official-stale-cleanup-");

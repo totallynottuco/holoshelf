@@ -156,6 +156,7 @@ function auditSeedDatabase(database) {
     "list_items",
     "hololive_playlist_entries",
     "hololive_music_marker_keys",
+    "hololive_music_catalog_links",
     "hololive_music_playlists",
     "hololive_music_playlist_items",
     "hololive_music_queue_items",

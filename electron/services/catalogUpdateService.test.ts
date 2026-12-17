@@ -178,6 +178,18 @@ describe("background catalog delivery", () => {
 });
 
 describe("silent catalog updates", () => {
+  it("fetches a current catalog once for an upgraded client that missed import reconciliation", async () => {
+    const f = fixture();
+    f.settings["hololive.officialDataVersion"] = version;
+    f.settings["internal.catalogImportsVersion"] = "pending";
+    expect(await f.service.checkForUpdates()).toBe("merged");
+    expect(f.fetcher).toHaveBeenCalledTimes(2);
+    f.settings["internal.catalogImportsVersion"] = version;
+    expect(await f.createService().checkForUpdates(true)).toBe("current");
+    expect(f.fetcher).toHaveBeenCalledTimes(3);
+    expect(f.merge).toHaveBeenCalledOnce();
+  });
+
   it.each(["1.1.90", "1.1.91", "1.1.92", "1.1.93", "1.1.94", "1.1.95", "1.1.96"])("blocks catalogs requiring date-aware safe replacement on legacy client %s before downloading or merging", async appVersion => {
     expect(CATALOG_MIN_APP_VERSION).toBe("1.1.97");
     const next = {...manifest, minAppVersion: CATALOG_MIN_APP_VERSION};
@@ -256,8 +268,10 @@ describe("silent catalog updates", () => {
     expect(f.settings["hololive.officialDataVersion"]).toBe("2026-10-15T120000Z");
   });
 
-  it.each(["private-setting", "custom-talent", "wrong-version", "invalid-release-date", "personal-presets", "orphan-tag"])("rejects a checksummed but invalid seed: %s", async failure => {
+  it.each(["private-setting", "custom-talent", "wrong-version", "invalid-release-date", "personal-presets", "orphan-tag", "personal-links"])("rejects a checksummed but invalid seed: %s", async failure => {
     const seed = new SQL.Database(bytes);
+    if (failure === "personal-links") seed.run(`CREATE TABLE IF NOT EXISTS hololive_music_catalog_links (youtube_video_id TEXT, catalog_video_id TEXT);
+      INSERT INTO hololive_music_catalog_links SELECT youtube_video_id,youtube_video_id FROM hololive_music_videos LIMIT 1`);
     if (failure === "orphan-tag") seed.run("PRAGMA foreign_keys=OFF; INSERT INTO item_tags VALUES('missing-parent','music')");
     if (failure === "private-setting") seed.run("INSERT INTO settings(key,value,updated_at) VALUES('sources.youtubeApiKey','synthetic-secret','2026-10-16')");
     if (failure === "personal-presets") seed.run("INSERT INTO settings(key,value,updated_at) VALUES(?,'private-preset','2026-10-16')", [BRACKET_PRESETS_SETTING]);

@@ -3,10 +3,12 @@ import path from "node:path";
 import initSqlJs, { type Database } from "sql.js";
 import type { AppPathSet } from "./appPaths";
 import type { DatabaseService } from "./database";
+import type { MusicReleaseDateEvidence } from "../../src/shared/musicReleaseDates";
 
 export const OFFICIAL_DATA_VERSION_SETTING = "hololive.officialDataVersion";
 export const OFFICIAL_DATA_MERGED_AT_SETTING = "hololive.officialDataMergedAt";
 export const OFFICIAL_DATA_MERGE_SUMMARY_SETTING = "hololive.officialDataMergeSummary";
+export const CATALOG_IMPORTS_VERSION = "internal.catalogImportsVersion";
 const MUSIC_AVAILABILITY_DEFERRED_PREFIX = "internal.musicAvailabilityDeferred.";
 
 interface OfficialDataManifest {
@@ -46,10 +48,10 @@ export interface OfficialDataMergeResult {
   preservedMissingRows: number;
 }
 
-export interface OfficialImageCacheRepairResult {
+interface CurrentCatalogRepair {
   copiedImageFiles: number;
   imageCacheRows: number;
-  reason?: "missing-seed";
+  statsRows: number;
 }
 
 interface MergeOptions {
@@ -59,8 +61,6 @@ interface MergeOptions {
   now?: () => string;
   log?: (message: string) => void;
 }
-
-type ImageCacheRepairOptions = Pick<MergeOptions, "database" | "paths" | "log">;
 
 function resolveSqlWasmPath(): string {
   const packagedPath = path.join(process.resourcesPath ?? "", "sql-wasm.wasm");
@@ -155,6 +155,57 @@ function userOwnedMusicVideoIds(database: DatabaseService): Set<string> {
   );
 }
 
+// Only the incoming catalog can confirm a match. Local duplicate reports can
+// be years old and can also describe different editions of the same song.
+function reconcileCatalogImports(database: DatabaseService, seed: Database, version: string): number {
+  const imports = userOwnedMusicVideoIds(database);
+  let refreshed = 0;
+  if (imports.size && seedTableExists(seed, "hololive_music_videos")) {
+    const ids = JSON.stringify([...imports]);
+    const columns = seedTableColumns(seed, "hololive_music_videos");
+    const official = [
+      columns.has("source_kind") ? "v.source_kind='official'" : "1",
+      columns.has("official_catalog_active") ? "v.official_catalog_active=1" : "1"
+    ].join(" AND ");
+    const matches = selectSeedRows<{ youtube_video_id: string; duration_seconds: number | null }>(seed,
+      `SELECT v.youtube_video_id, v.duration_seconds FROM hololive_music_videos v
+       WHERE ${official} AND v.youtube_video_id IN (SELECT value FROM json_each(?))`, [ids]);
+    const exact = new Set(matches.map(row => row.youtube_video_id));
+    if (exact.size) {
+      const exactIds = JSON.stringify([...exact]);
+      const forExact = "WHERE youtube_video_id IN (SELECT value FROM json_each(?))";
+      if (seedTableExists(seed, "hololive_music_video_stats")) {
+        refreshed = upsertOfficialStats(database, selectSeedRows(seed,
+          `SELECT youtube_video_id,view_count,fetched_at FROM hololive_music_video_stats ${forExact}`, [exactIds]));
+      }
+      for (const match of matches) {
+        if ((match.duration_seconds ?? 0) > 0) database.run(
+          "UPDATE hololive_music_videos SET duration_seconds=? WHERE youtube_video_id=? AND duration_seconds IS NOT ?",
+          [match.duration_seconds, match.youtube_video_id, match.duration_seconds]);
+      }
+      if (seedTableExists(seed, "hololive_music_release_dates")) {
+        database.upsertHololiveMusicReleaseDates(selectSeedRows<MusicReleaseDateEvidence & SeedRow>(seed,
+          `SELECT youtube_video_id AS youtubeVideoId, release_date AS releaseDate, basis, source_url AS sourceUrl
+           FROM hololive_music_release_dates ${forExact}`, [exactIds]), exact);
+      }
+    }
+    const reports = seedTableExists(seed, "hololive_music_duplicate_removals")
+      ? selectSeedRows<{ removed: string; kept: string }>(seed,
+        `SELECT r.removed_youtube_video_id AS removed, v.youtube_video_id AS kept
+         FROM hololive_music_duplicate_removals r JOIN hololive_music_videos v
+           ON v.youtube_video_id=r.kept_youtube_video_id
+         WHERE ${official} AND r.removed_youtube_video_id IN (SELECT value FROM json_each(?))
+           AND r.reason IN ('topic_duplicate_of_non_topic','canonical_topic_duplicate_of_non_topic',
+             'topic_duplicate_without_non_topic','official_audio_duplicate_of_mv','known_duplicate_of_official')`, [ids])
+      : [];
+    database.reconcileHololiveMusicImports(exact, new Map(reports.map(r => [r.removed, r.kept])));
+  }
+  if (imports.size || database.getSettings()[CATALOG_IMPORTS_VERSION] === "pending") {
+    database.setSetting(CATALOG_IMPORTS_VERSION, version);
+  }
+  return refreshed;
+}
+
 function selectOfficialImageCacheRows(seedDatabase: Database): SeedRow[] {
   return seedTableExists(seedDatabase, "hololive_image_cache")
     ? selectSeedRows(seedDatabase, `SELECT c.*
@@ -165,16 +216,12 @@ function selectOfficialImageCacheRows(seedDatabase: Database): SeedRow[] {
     : [];
 }
 
-export async function repairBundledOfficialImageCache(
-  options: ImageCacheRepairOptions
-): Promise<OfficialImageCacheRepairResult> {
-  const seedDirectory = options.paths.seedDirectory;
-  const seedDatabasePath = seedDirectory ? path.join(seedDirectory, "holoshelf-template.sqlite") : "";
-  if (!seedDirectory || !fs.existsSync(seedDatabasePath)) {
-    options.log?.("[official-data] image cache repair skipped: bundled seed template database is missing");
-    return { copiedImageFiles: 0, imageCacheRows: 0, reason: "missing-seed" };
-  }
-
+async function repairCurrentCatalog(
+  options: MergeOptions,
+  seedDirectory: string,
+  reconcileVersion?: string
+): Promise<CurrentCatalogRepair> {
+  const seedDatabasePath = path.join(seedDirectory, "holoshelf-template.sqlite");
   const copiedImageFiles = copyMissingDirectoryEntries(
     path.join(seedDirectory, "images", "hololive"),
     options.paths.hololiveImageDirectory
@@ -184,9 +231,11 @@ export async function repairBundledOfficialImageCache(
   });
   const seedDatabase = new SQL.Database(fs.readFileSync(seedDatabasePath));
   let imageCacheRows = 0;
+  let statsRows = 0;
 
   try {
     options.database.transaction(() => {
+      if (reconcileVersion) statsRows = reconcileCatalogImports(options.database, seedDatabase, reconcileVersion);
       imageCacheRows = upsertRows(options.database, "hololive_image_cache", selectOfficialImageCacheRows(seedDatabase), [
         "idol_id",
         "kind"
@@ -196,8 +245,7 @@ export async function repairBundledOfficialImageCache(
     seedDatabase.close();
   }
 
-  options.log?.(`[official-data] image cache repaired images=${copiedImageFiles} imageCacheRows=${imageCacheRows}`);
-  return { copiedImageFiles, imageCacheRows };
+  return { copiedImageFiles, imageCacheRows, statsRows };
 }
 
 function upsertRows(
@@ -393,21 +441,24 @@ export async function mergeBundledOfficialData(options: MergeOptions): Promise<O
   }
 
   if (compareOfficialDataVersions(previousVersion, manifest.version) >= 0) {
-    const imageRepair = await repairBundledOfficialImageCache(options);
+    const importsVersion = options.database.getSettings()[CATALOG_IMPORTS_VERSION];
+    const reconcile = previousVersion === manifest.version && importsVersion !== manifest.version &&
+      (importsVersion === "pending" || userOwnedMusicVideoIds(options.database).size > 0);
+    const repair = await repairCurrentCatalog(options, seedDirectory, reconcile ? manifest.version : undefined);
     const copiedArtifactFiles = copyMissingDirectoryEntries(
       path.join(seedDirectory, "holodex-refresh"),
       path.join(options.paths.dataDirectory, "holodex-refresh")
     );
 
     options.log?.(
-      `[official-data] skipped: user database already has version ${previousVersion}; repaired seed files images=${imageRepair.copiedImageFiles} artifacts=${copiedArtifactFiles} imageCacheRows=${imageRepair.imageCacheRows}`
+      `[official-data] ${reconcile ? "reconciled imports" : "skipped"} version=${previousVersion} statsRows=${repair.statsRows} images=${repair.copiedImageFiles} artifacts=${copiedArtifactFiles} imageCacheRows=${repair.imageCacheRows}`
     );
     return {
       ...emptyResult,
-      copiedImageFiles: imageRepair.copiedImageFiles,
+      status: reconcile ? "merged" : "skipped",
+      ...repair,
       copiedArtifactFiles,
-      imageCacheRows: imageRepair.imageCacheRows,
-      reason: "current-version"
+      reason: reconcile ? undefined : "current-version"
     };
   }
 
@@ -600,6 +651,7 @@ export async function mergeBundledOfficialData(options: MergeOptions): Promise<O
         if (unavailableReplacements.has(id) && report.kept_youtube_video_id) retainIds.add(id);
       }
       const pruneResult = pruneMissingOfficialMusicRows(options.database, retainIds);
+      counts.statsRows += reconcileCatalogImports(options.database, seedDatabase, manifest.version);
       prunedMissingRows = pruneResult.prunedMissingRows;
       preservedMissingRows = pruneResult.preservedMissingRows;
 
