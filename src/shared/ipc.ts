@@ -286,15 +286,17 @@ export interface HololiveMusicListRequest {
 }
 
 export type HololiveMusicLibrarySort = "newest" | "oldest" | "views_desc" | "views_asc";
-export type HololiveMusicLibraryCollabScope = "all" | "solo";
+export type HololiveMusicLibraryCollabScope = "all" | "solo" | "group";
+export type HololiveMusicLibraryRating = HololiveMusicMarker | "unrated";
 
 export interface HololiveMusicLibraryRequest {
   query?: string | null;
   topicId?: HololiveMusicTopic | null;
-  marker?: HololiveMusicMarker | null;
+  marker?: HololiveMusicLibraryRating | null;
   sort?: HololiveMusicLibrarySort | null;
   sourceKind?: HololiveMusicSourceKind | null;
   talentId?: string | null;
+  talentIds?: string[] | null;
   collabScope?: HololiveMusicLibraryCollabScope | null;
   offset?: number | null;
   limit?: number | null;
@@ -438,10 +440,6 @@ export interface HololivePlayerQueueAddRequest {
 export interface HololivePlayerQueueBulkAddRequest {
   youtubeVideoIds: string[];
   placement: "now" | "next" | "end";
-}
-
-export interface HololivePlayerVisiblePlayRequest {
-  youtubeVideoIds: string[];
 }
 
 export interface HololivePlayerQueueRemoveRequest {
@@ -842,9 +840,9 @@ export interface IpcChannelMap {
     request: HololivePlayerQueueBulkAddRequest;
     response: HololiveMusicPlayerData;
   };
-  "hololive:player:visible:play": {
-    request: HololivePlayerVisiblePlayRequest;
-    response: HololiveMusicPlayerData;
+  "hololive:music:lineup": {
+    request: Omit<HololiveMusicLibraryRequest, "offset" | "limit">;
+    response: Array<{ youtubeVideoId: string; title: string; channelName: string }>;
   };
   "hololive:player:queue:remove": {
     request: HololivePlayerQueueRemoveRequest;

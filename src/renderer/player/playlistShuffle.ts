@@ -36,17 +36,22 @@ export function syncPlaylistShuffle(
   prior: PlaylistShuffle | null,
   data: HololiveMusicPlayerData | null,
   action: ShuffleAction,
-  draw: number
+  draw: number,
+  library?: HololiveMusicResolvedItem[]
 ): PlaylistShuffle | null {
-  if (!data?.state.shuffleEnabled || data.state.playbackSourceType !== "playlist") return null;
+  if (!data?.state.shuffleEnabled) return null;
   const { currentPlaylistId, currentPlaylistItemId, repeatMode } = data.state;
-  const playlist = data.playlists.find(item => item.id === currentPlaylistId);
-  const items = playlist?.items ?? [];
-  const current = items.find(item => item.id === currentPlaylistItemId && item.available)?.youtubeVideoId;
-  if (!playlist || !current) return null;
+  const fromLibrary = data.state.playbackSourceType === "library" && library;
+  const playlist = data.state.playbackSourceType === "playlist" && data.playlists.find(item => item.id === currentPlaylistId);
+  const playlistId = fromLibrary ? "library" : playlist && playlist.id;
+  if (!playlistId) return null;
+  const items = fromLibrary || (playlist && playlist.items) || [];
+  const itemId = fromLibrary ? data.state.currentYoutubeVideoId : currentPlaylistItemId;
+  const current = items.find(item => item.id === itemId && item.available)?.youtubeVideoId;
+  if (!current) return null;
 
   const videos = playableVideos(items);
-  const session = action !== "restart" && prior?.playlistId === playlist.id ? prior : null;
+  const session = action !== "restart" && prior?.playlistId === playlistId ? prior : null;
   const wrapped = action === "next" && session?.wraps && session.next?.youtubeVideoId === current;
   const same = !wrapped && session?.history.at(-1) === current;
   const played = same ? session.played : new Set(wrapped ? [] : session?.played).add(current);
@@ -68,5 +73,5 @@ export function syncPlaylistShuffle(
     choices = [...videos.values()];
   }
   const pending = same && choices.find(item => item.youtubeVideoId === session.next?.youtubeVideoId);
-  return { playlistId: playlist.id, played, history, previous, next: pending || pick(choices, draw), wraps };
+  return { playlistId, played, history, previous, next: pending || pick(choices, draw), wraps };
 }

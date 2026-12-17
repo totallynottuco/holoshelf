@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, Download, FileMusic, ImageDown, ListMusic, ListPlus,
+  ArrowLeft, ChevronLeft, ChevronRight, Download, FileMusic, ImageDown, ListMusic, ListPlus,
   Maximize2, PanelLeftOpen, Pencil, Play, Plus, Save, Search, Shuffle, SlidersHorizontal, Trash2, X, ListVideo
 } from "lucide-react";
 import type {
@@ -9,11 +9,10 @@ import type {
   HololiveMusicMarker,
   HololiveMusicPlaylist,
   HololiveMusicResolvedItem,
-  HololiveMusicRow,
-  HololiveMusicTopic
+  HololiveMusicRow
 } from "../../shared/contracts";
-import type { HololiveMusicLibraryCollabScope, HololiveMusicLibrarySort } from "../../shared/ipc";
-import { getHololiveCanonicalTalentIdentity, getHololiveCanonicalTalentId } from "../../shared/hololiveTalentIdentity";
+import { FilterPanel, FilterChips, defaults, playerTalents, type LibraryFilters } from "../player/LibraryFilters";
+import { getHololiveCanonicalTalentId } from "../../shared/hololiveTalentIdentity";
 import { api } from "../api";
 import { CompactSelect } from "../components/CompactSelect";
 import { useHololiveActionToast } from "../components/HololiveActionToast";
@@ -30,16 +29,7 @@ import { Cover, PlaylistArt, PlayerPopover, SongItemList, SongLabel, TrackButton
 import "./HololivePlayerPage.css";
 
 const LIBRARY_PAGE_SIZE_OPTIONS = [25, 50, 100] as const;
-const LIBRARY_SORT_OPTIONS: Array<{ value: HololiveMusicLibrarySort; label: string }> = [
-  { value: "newest", label: "Newest" },
-  { value: "oldest", label: "Oldest" },
-  { value: "views_desc", label: "Most views" },
-  { value: "views_asc", label: "Least views" }
-];
-const LIBRARY_SCOPE_OPTIONS: Array<{ value: HololiveMusicLibraryCollabScope; label: string }> = [
-  { value: "all", label: "All songs" },
-  { value: "solo", label: "Solo" }
-];
+const PLAYER_LIBRARY_RATING_SETTING_KEY = "hololive.player.libraryRating";
 const PLAYER_LIBRARY_TOPIC_SETTING_KEY = "hololive.player.libraryTopicId";
 const PLAYER_LIBRARY_SORT_SETTING_KEY = "hololive.player.librarySort";
 const PLAYER_LIBRARY_PAGE_SIZE_SETTING_KEY = "hololive.player.libraryPageSize";
@@ -73,19 +63,23 @@ export function HololivePlayerPage() {
     shufflePlaylist,
     playVideoNow,
     queueVideo,
-    playVisibleVideos,
+    playLibrary,
+    libraryRun,
     togglePlayPause
   } = useHololivePlayer();
   const { showToast, showUndoToast } = useHololiveActionToast();
   const [library, setLibrary] = useState<HololiveMusicLibraryResponse | null>(null);
   const [talents, setTalents] = useState<HololiveIdol[]>([]);
   const [query, setQuery] = useState("");
-  const [topicId, setTopicId] = useState<HololiveMusicTopic | "all">("all");
-  const [librarySort, setLibrarySort] = useState<HololiveMusicLibrarySort>("newest");
-  const [libraryTalentId, setLibraryTalentId] = useState<string>("all");
-  const [libraryCollabScope, setLibraryCollabScope] = useState<HololiveMusicLibraryCollabScope>("all");
-  const [talentFilterOpen, setTalentFilterOpen] = useState(false);
-  const [talentFilterQuery, setTalentFilterQuery] = useState("");
+  const [selection, setSelection] = useState<LibraryFilters>(defaults);
+  const { topicId, sort, talentIds, marker, collabScope } = selection;
+  const libraryFilters = useMemo(()=>({
+    query, sort, talentIds,
+    marker: marker==="all" ? null : marker,
+    topicId: topicId==="all" ? null : topicId,
+    collabScope: collabScope==="all" ? null : collabScope
+  }),[selection, query]);
+  const jumpToSong = useRef<string | null>(null);
   const [libraryPage, setLibraryPage] = useState(0);
   const [libraryPageSize, setLibraryPageSize] = useState<number>(50);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
@@ -103,7 +97,6 @@ export function HololivePlayerPage() {
   const [libraryRefreshVersion, setLibraryRefreshVersion] = useState(0);
   const libraryRequestIdRef = useRef(0);
   const lastPreferences = useRef(new Map<string, string>());
-  const talentFilterRef = useRef<HTMLDivElement | null>(null);
   const bulkActionsRef = useRef<HTMLDivElement | null>(null);
   const [layout, setLayout] = useState<PlayerLayout>("split");
   const [tab, setTab] = useState<"Library" | "Playlists" | "Queue">("Library");
@@ -152,14 +145,6 @@ export function HololivePlayerPage() {
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
   }, [filters, importing]);
-  useDismissableLayer({
-    enabled: talentFilterOpen,
-    ref: talentFilterRef,
-    onDismiss: () => {
-      setTalentFilterOpen(false);
-      setTalentFilterQuery("");
-    }
-  });
 
   useDismissableLayer({
     enabled: bulkPlaylistOpen,
@@ -188,21 +173,27 @@ export function HololivePlayerPage() {
           return;
         }
         const topic = settings[PLAYER_LIBRARY_TOPIC_SETTING_KEY];
-        if (topic === "Original_Song" || topic === "Music_Cover" || topic === "all") {
-          setTopicId(topic);
-        }
         const sort = settings[PLAYER_LIBRARY_SORT_SETTING_KEY];
-        if (sort === "newest" || sort === "oldest" || sort === "views_desc" || sort === "views_asc") {
-          setLibrarySort(sort);
+        const rating = settings[PLAYER_LIBRARY_RATING_SETTING_KEY];
+        const scope = settings[PLAYER_LIBRARY_SCOPE_SETTING_KEY];
+        const stored = settings[PLAYER_LIBRARY_TALENT_SETTING_KEY];
+        let ids = stored && stored!=="all" ? [stored] : [];
+        if (stored?.startsWith("[")) {
+          try {
+            const saved = JSON.parse(stored);
+            ids = Array.isArray(saved) ? saved.filter(id=>typeof id==="string") : [];
+          } catch { ids=[]; }
         }
+        setSelection({
+          topicId: topic==="Original_Song" || topic==="Music_Cover" ? topic : "all",
+          sort: sort==="oldest" || sort==="views_desc" || sort==="views_asc" ? sort : "newest",
+          collabScope: scope==="solo" || scope==="group" ? scope : "all",
+          marker: rating==="favorite" || rating==="like" || rating==="neutral" || rating==="dislike" || rating==="unrated" ? rating : "all",
+          talentIds: [...new Set(ids.map(getHololiveCanonicalTalentId))]
+        });
         const pageSize = Number(settings[PLAYER_LIBRARY_PAGE_SIZE_SETTING_KEY]);
         if (LIBRARY_PAGE_SIZE_OPTIONS.includes(pageSize as (typeof LIBRARY_PAGE_SIZE_OPTIONS)[number])) {
           setLibraryPageSize(pageSize);
-        }
-        setLibraryTalentId(settings[PLAYER_LIBRARY_TALENT_SETTING_KEY] ? getHololiveCanonicalTalentId(settings[PLAYER_LIBRARY_TALENT_SETTING_KEY]) : "all");
-        const scope = settings[PLAYER_LIBRARY_SCOPE_SETTING_KEY];
-        if (scope === "all" || scope === "solo") {
-          setLibraryCollabScope(scope);
         }
         setSelectedPlaylistId(settings[PLAYER_SELECTED_PLAYLIST_SETTING_KEY] || null);
       })
@@ -230,44 +221,14 @@ export function HololivePlayerPage() {
   }
 
   useEffect(() => {
-    if (!preferencesLoaded) {
-      return;
-    }
-
+    if (!preferencesLoaded) return;
     savePlayerPreference(PLAYER_LIBRARY_TOPIC_SETTING_KEY, topicId);
-  }, [preferencesLoaded, topicId]);
-
-  useEffect(() => {
-    if (!preferencesLoaded) {
-      return;
-    }
-
-    savePlayerPreference(PLAYER_LIBRARY_SORT_SETTING_KEY, librarySort);
-  }, [preferencesLoaded, librarySort]);
-
-  useEffect(() => {
-    if (!preferencesLoaded) {
-      return;
-    }
-
+    savePlayerPreference(PLAYER_LIBRARY_SORT_SETTING_KEY, sort);
     savePlayerPreference(PLAYER_LIBRARY_PAGE_SIZE_SETTING_KEY, String(libraryPageSize));
-  }, [preferencesLoaded, libraryPageSize]);
-
-  useEffect(() => {
-    if (!preferencesLoaded) {
-      return;
-    }
-
-    savePlayerPreference(PLAYER_LIBRARY_TALENT_SETTING_KEY, libraryTalentId);
-  }, [preferencesLoaded, libraryTalentId]);
-
-  useEffect(() => {
-    if (!preferencesLoaded) {
-      return;
-    }
-
-    savePlayerPreference(PLAYER_LIBRARY_SCOPE_SETTING_KEY, libraryCollabScope);
-  }, [preferencesLoaded, libraryCollabScope]);
+    savePlayerPreference(PLAYER_LIBRARY_TALENT_SETTING_KEY, talentIds.length>1 ? JSON.stringify(talentIds) : talentIds[0] || "all");
+    savePlayerPreference(PLAYER_LIBRARY_SCOPE_SETTING_KEY, collabScope);
+    savePlayerPreference(PLAYER_LIBRARY_RATING_SETTING_KEY, marker);
+  }, [preferencesLoaded, selection, libraryPageSize]);
 
   useEffect(() => {
     if (!preferencesLoaded || !data) {
@@ -284,11 +245,7 @@ export function HololivePlayerPage() {
     const timer = window.setTimeout(() => {
       void api
         .invoke("hololive:music:library", {
-          query,
-          topicId: topicId === "all" ? null : topicId,
-          sort: librarySort,
-          talentId: libraryTalentId === "all" ? null : libraryTalentId,
-          collabScope: libraryCollabScope === "all" ? null : libraryCollabScope,
+          ...libraryFilters,
           limit: libraryPageSize,
           offset: libraryPage * libraryPageSize
         })
@@ -296,7 +253,6 @@ export function HololivePlayerPage() {
           if (libraryRequestIdRef.current === requestId) {
             setLibrary(next);
             setLoading(false);
-            libraryList.current?.scrollTo(0, 0);
           }
         })
         .catch((error: unknown) => {
@@ -312,7 +268,11 @@ export function HololivePlayerPage() {
         });
     }, 120);
     return () => window.clearTimeout(timer);
-  }, [libraryCollabScope, libraryPage, libraryPageSize, libraryRefreshVersion, librarySort, libraryTalentId, query, topicId]);
+  }, [libraryFilters, libraryPage, libraryPageSize, libraryRefreshVersion]);
+
+  useLayoutEffect(() => {
+    libraryList.current?.scrollTo(0, 0);
+  }, [libraryFilters, libraryPage, libraryPageSize]);
 
   useEffect(() => {
     if (!library || library.total === 0 || library.offset < library.total) {
@@ -346,31 +306,19 @@ export function HololivePlayerPage() {
 
   const selectedPlaylist = data?.playlists.find((playlist) => playlist.id === selectedPlaylistId) ?? data?.playlists[0] ?? null;
   const userPlaylists = useMemo(() => (data?.playlists ?? []).filter((playlist) => !playlist.systemId), [data?.playlists]);
-  const talentOptions = useMemo(
-    () => {
-      const options = [{ value: "all", label: "All talents" }];
-      const seen = new Set(options.map((option) => option.value));
-      for (const talent of talents
-        .slice()
-        .sort((left, right) => left.sortOrder - right.sortOrder || left.displayName.localeCompare(right.displayName))) {
-        const identity = getHololiveCanonicalTalentIdentity(talent.id, talent.displayName);
-        if (!seen.has(identity.id)) {
-          seen.add(identity.id);
-          options.push({ value: identity.id, label: identity.name });
-        }
-      }
-      return options;
-    },
-    [talents]
-  );
-  const selectedTalentLabel = talentOptions.find((option) => option.value === libraryTalentId)?.label ?? "All talents";
-  const filteredTalentOptions = useMemo(() => {
-    const normalizedQuery = talentFilterQuery.trim().toLowerCase();
-    if (!normalizedQuery) {
-      return talentOptions;
+  const members = useMemo(()=>playerTalents(talents),[talents]);
+  useEffect(()=>{
+    if (marker==="all") return;
+    window.addEventListener("hololive-music-marker-updated", refreshLibrary);
+    return ()=>window.removeEventListener("hololive-music-marker-updated",refreshLibrary);
+  },[marker]);
+  useLayoutEffect(()=>{
+    if (!loading && jumpToSong.current && library) {
+      const index=library.rows.findIndex(row=>row.youtubeVideoId===jumpToSong.current);
+      libraryList.current?.children[index]?.scrollIntoView({block:"center"});
+      jumpToSong.current=null;
     }
-    return talentOptions.filter((option) => option.label.toLowerCase().includes(normalizedQuery));
-  }, [talentFilterQuery, talentOptions]);
+  },[library,loading]);
   const libraryTotal = library?.total ?? 0;
   const libraryPageCount = Math.max(Math.ceil(libraryTotal / libraryPageSize), 1);
   const libraryPageStart = libraryTotal === 0 ? 0 : libraryPage * libraryPageSize + 1;
@@ -394,14 +342,10 @@ export function HololivePlayerPage() {
   }, [data]);
 
   useEffect(() => {
-    if (libraryTalentId === "all" || talents.length === 0) {
-      return;
-    }
-    if (!talentOptions.some((talent) => talent.value === libraryTalentId)) {
-      setLibraryTalentId("all");
-      setLibraryPage(0);
-    }
-  }, [libraryTalentId, talentOptions]);
+    if (!talentIds.length || !members.length) return;
+    const valid=talentIds.filter(id=>members.some(member=>member.id===id));
+    if (valid.length!==talentIds.length) changeFilters({...selection,talentIds:valid});
+  }, [talentIds, members]);
 
   function togglePlaylist(playlistId: string) {
     setSelectedPlaylistId(playlistId);
@@ -417,11 +361,9 @@ export function HololivePlayerPage() {
     void api.invoke("hololive:tier-data", null).then(next => setTalents(next.idols)).catch(() => undefined);
   }), []);
 
-  function selectLibraryTalent(value: string) {
-    setLibraryTalentId(value);
+  function changeFilters(next:LibraryFilters) {
+    setSelection(next);
     setLibraryPage(0);
-    setTalentFilterOpen(false);
-    setTalentFilterQuery("");
   }
 
   function showPlayerUndoToast(
@@ -443,23 +385,15 @@ export function HololivePlayerPage() {
     });
   }
 
-  async function playVisibleLibrarySongs(shuffle = false) {
-    if (visibleLibraryVideoIds.length === 0) {
-      return;
-    }
-
+  async function playMatches(shuffle=false) {
+    if (bulkDisabled) return;
     setBulkActionPending("play");
     try {
-      // Shuffle only this batch. Never scramble the user's saved queue or playlist.
-      if (shuffle) {
-        for (let i = visibleLibraryVideoIds.length - 1; i > 0; i--) {
-          const j = Math.floor(Math.random() * (i + 1));
-          [visibleLibraryVideoIds[i], visibleLibraryVideoIds[j]] = [visibleLibraryVideoIds[j], visibleLibraryVideoIds[i]];
-        }
-      }
-      await playVisibleVideos(visibleLibraryVideoIds);
+      await playLibrary(libraryFilters, shuffle);
+    } catch (error) {
+      showToast({message:"Could not play songs", detail:error instanceof Error ? error.message : "Try again.",tone:"error"});
     } finally {
-      setBulkActionPending((current) => (current === "play" ? null : current));
+      setBulkActionPending(null);
     }
   }
 
@@ -699,11 +633,20 @@ export function HololivePlayerPage() {
   const artist = talents.find(t => t.id === currentItem?.music?.idolId);
   const currentTitle = currentItem ? itemTitle(currentItem) : "Nothing selected";
   const upcoming = state?.repeatMode === "one" && state.autoplayEnabled ? currentItem : nextItem;
-  const filtered = topicId !== "all" || libraryTalentId !== "all" || libraryCollabScope !== "all" || librarySort !== "newest";
+  const filtered = topicId!=="all" || talentIds.length>0 || collabScope!=="all" || marker!=="all" || sort!=="newest";
   const bulkDisabled = loading || !visibleLibraryCount || bulkActionPending !== null;
 
   function showSource() {
-    if (upcoming && activePlaylist?.items?.some(item => item.id === upcoming.id)) {
+    const index = libraryRun?.items.findIndex(item=>item.id===upcoming?.id) ?? -1;
+    if (libraryRun && index>=0 && upcoming) {
+      const source=libraryRun.selection;
+      setTab("Library");
+      setQuery(source.query ?? "");
+      setSelection({topicId:source.topicId ?? "all", sort:source.sort ?? "newest", talentIds:source.talentIds ?? [],
+        marker:source.marker ?? "all", collabScope:source.collabScope ?? "all"});
+      setLibraryPage(Math.floor(index/libraryPageSize));
+      jumpToSong.current=upcoming.youtubeVideoId;
+    } else if (upcoming && activePlaylist?.items?.some(item => item.id === upcoming.id)) {
       setTab("Playlists");
       setExpandedPlaylistId(activePlaylist.id);
       setSelectedPlaylistId(activePlaylist.id);
@@ -787,7 +730,7 @@ export function HololivePlayerPage() {
                   <Cover id={upcoming.youtubeVideoId} />
                   <span><small>{upcoming === currentItem ? "Repeating" : "Up next"}</small>
                     <strong>{itemTitle(upcoming)}</strong>
-                    <em>{upcoming.music?.channelName}</em>
+                    <em>{upcoming.music?.channelName ?? libraryRun?.items[upcoming.position]?.channelName}</em>
                   </span>
                 </button>
               ) : <button type="button" className="hs-peek" aria-label="Open playlists"
@@ -817,12 +760,12 @@ export function HololivePlayerPage() {
 
           <section className="hololive-library-panel" aria-label="Music library" hidden={tab !== "Library"}>
             <div className="hs-actions" ref={bulkActionsRef}>
-              <button className="hs-text primary" type="button" disabled={bulkDisabled}
-                title="Play visible songs from the top" onClick={() => void playVisibleLibrarySongs()}>
-                <Play fill="currentColor" /> Play visible
+              <button className="hs-text primary lf-play" type="button" disabled={bulkDisabled}
+                onClick={() => void playMatches()}>
+                <Play fill="currentColor" /> Play all ({formatCount(libraryTotal)})
               </button>
-              <button className="hs-text" type="button" disabled={bulkDisabled} title="Shuffle visible songs"
-                onClick={() => void playVisibleLibrarySongs(true)}><Shuffle />Shuffle</button>
+              <button className="hs-text lf-shuffle" type="button" disabled={bulkDisabled} aria-label="Shuffle all"
+                onClick={() => void playMatches(true)}><Shuffle /><span>Shuffle</span></button>
               <div className="hs-spacer" />
               <button type="button" disabled={bulkDisabled} title="Add visible songs to queue"
                 onClick={() => void queueVisibleLibrarySongs()}><ListPlus /></button>
@@ -836,117 +779,11 @@ export function HololivePlayerPage() {
               <div ref={filterRef} className="hs-filter">
                 <button type="button" aria-label="Filter and sort" aria-expanded={filters} className={filtered ? "active" : ""}
                   onClick={() => setFilters(!filters)}><SlidersHorizontal /></button>
-                {filters && <div className="hololive-library-tools">
-                  <CompactSelect<HololiveMusicTopic | "all">
-                    className="hololive-select-wrap hololive-topic-select"
-                    ariaLabel="Song type"
-                    value={topicId}
-                    options={[
-                      { value: "all", label: "All" },
-                      { value: "Original_Song", label: "Originals" },
-                      { value: "Music_Cover", label: "Covers" }
-                    ]}
-                    onChange={(value) => {
-                      setTopicId(value);
-                      setLibraryPage(0);
-                    }}
-                  />
-                  <CompactSelect<HololiveMusicLibrarySort>
-                    className="hololive-select-wrap hololive-sort-select"
-                    ariaLabel="Sort songs"
-                    value={librarySort}
-                    options={LIBRARY_SORT_OPTIONS}
-                    onChange={(value) => {
-                      setLibrarySort(value);
-                      setLibraryPage(0);
-                    }}
-                  />
-                  <div
-                    className={["hololive-talent-filter", talentFilterOpen ? "open" : ""].filter(Boolean).join(" ")}
-                    ref={talentFilterRef}
-                    onBlur={(event) => {
-                      const nextFocus = event.relatedTarget;
-                      if (!(nextFocus instanceof Node) || !event.currentTarget.contains(nextFocus)) {
-                        setTalentFilterOpen(false);
-                        setTalentFilterQuery("");
-                      }
-                    }}
-                  >
-                    <input
-                      role="combobox"
-                      aria-label="Talent"
-                      aria-expanded={talentFilterOpen}
-                      aria-controls="hololive-player-talent-filter-listbox"
-                      aria-autocomplete="list"
-                      value={talentFilterOpen ? talentFilterQuery : selectedTalentLabel}
-                      placeholder={selectedTalentLabel}
-                      onFocus={() => {
-                        setTalentFilterOpen(true);
-                        setTalentFilterQuery("");
-                      }}
-                      onChange={(event) => {
-                        setTalentFilterQuery(event.target.value);
-                        setTalentFilterOpen(true);
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key === "Escape") {
-                          event.preventDefault();
-                          setTalentFilterOpen(false);
-                          setTalentFilterQuery("");
-                        } else if (event.key === "Enter") {
-                          const nextTalent = filteredTalentOptions[0];
-                          if (nextTalent) {
-                            event.preventDefault();
-                            selectLibraryTalent(nextTalent.value);
-                          }
-                        }
-                      }}
-                      className="hololive-talent-filter-input"
-                    />
-                    <ChevronDown className="hololive-talent-filter-chevron" size={13} aria-hidden="true" />
-                    {talentFilterOpen ? (
-                      <div id="hololive-player-talent-filter-listbox" className="hololive-talent-filter-menu" role="listbox" aria-label="Talent">
-                        {filteredTalentOptions.map((option) => (
-                          <button
-                            type="button"
-                            key={option.value}
-                            role="option"
-                            aria-selected={option.value === libraryTalentId}
-                            className={option.value === libraryTalentId ? "selected" : ""}
-                            onMouseDown={(event) => event.preventDefault()}
-                            onClick={() => selectLibraryTalent(option.value)}
-                          >
-                            {option.label}
-                          </button>
-                        ))}
-                        {filteredTalentOptions.length === 0 ? <span className="hololive-talent-filter-empty">No talents found</span> : null}
-                      </div>
-                    ) : null}
-                  </div>
-                  <CompactSelect<HololiveMusicLibraryCollabScope>
-                    className="hololive-select-wrap hololive-scope-select"
-                    ariaLabel="Collaboration scope"
-                    value={libraryCollabScope}
-                    options={LIBRARY_SCOPE_OPTIONS}
-                    onChange={(value) => {
-                      setLibraryCollabScope(value);
-                      setLibraryPage(0);
-                    }}
-                  />
-                  <button type="button" className="hs-text" onClick={() => {
-                    setTopicId("all"); setLibrarySort("newest"); setLibraryCollabScope("all"); selectLibraryTalent("all");
-                  }}>Reset</button>
-                </div>}
+                {filters && <FilterPanel members={members} value={selection} change={changeFilters}
+                  count={libraryTotal} loading={loading} close={()=>setFilters(false)}/>}
               </div>
             </div>
-            {filtered && <div className="hs-chips">
-              {topicId !== "all" && <button type="button" onClick={() => {setTopicId("all"); setLibraryPage(0);}}>
-                {topicId === "Original_Song" ? "Originals" : "Covers"} <X /></button>}
-              {libraryTalentId !== "all" && <button type="button" onClick={() => selectLibraryTalent("all")}>{selectedTalentLabel} <X /></button>}
-              {libraryCollabScope === "solo" && <button type="button" onClick={() => {setLibraryCollabScope("all"); setLibraryPage(0);}}>Solo <X /></button>}
-              {librarySort !== "newest" && <button type="button" onClick={() => {setLibrarySort("newest"); setLibraryPage(0);}}>
-                {LIBRARY_SORT_OPTIONS.find(opt => opt.value === librarySort)?.label} <X /></button>}
-            </div>}
+            {filtered && <FilterChips members={members} value={selection} change={changeFilters}/>}
             <div className="hololive-library-list" ref={libraryList} aria-busy={loading}>
               {visibleLibraryRows.map(row => {
                 const active = row.youtubeVideoId === currentVideoId;

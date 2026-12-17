@@ -233,11 +233,12 @@ const hololiveMusicLibrarySchema = z
   .object({
     query: z.string().optional().nullable(),
     topicId: z.enum(["Original_Song", "Music_Cover"]).optional().nullable(),
-    marker: z.enum(["favorite", "like", "neutral", "dislike"]).optional().nullable(),
+    marker: z.enum(["favorite", "like", "neutral", "dislike", "unrated"]).optional().nullable(),
     sort: z.enum(["newest", "oldest", "views_desc", "views_asc"]).optional().nullable(),
     sourceKind: z.enum(["official", "user"]).optional().nullable(),
     talentId: z.string().trim().min(1).optional().nullable(),
-    collabScope: z.enum(["all", "solo"]).optional().nullable(),
+    talentIds: z.array(z.string().trim().min(1)).optional().nullable(),
+    collabScope: z.enum(["all", "solo", "group"]).optional().nullable(),
     offset: z.number().int().min(0).optional().nullable(),
     limit: z.number().int().positive().max(100).optional().nullable()
   })
@@ -382,10 +383,6 @@ const hololivePlayerQueueAddSchema = z.object({
 const hololivePlayerQueueBulkAddSchema = z.object({
   youtubeVideoIds: z.array(z.string().trim().min(1)).min(1).max(100),
   placement: z.enum(["now", "next", "end"])
-});
-
-const hololivePlayerVisiblePlaySchema = z.object({
-  youtubeVideoIds: z.array(z.string().trim().min(1)).min(1).max(100)
 });
 
 const hololivePlayerQueueRemoveSchema = z.object({
@@ -1224,9 +1221,8 @@ export function installIpcHandlers(context: IpcContext): void {
     return context.database.addHololiveMusicQueueItems(input);
   });
 
-  handle("hololive:player:visible:play", async (_event, payload) => {
-    const input = hololivePlayerVisiblePlaySchema.parse(payload);
-    return context.database.playHololiveMusicVisibleVideos(input.youtubeVideoIds);
+  handle("hololive:music:lineup", async (_event, payload) => {
+    return context.database.listHololiveMusicLineup(hololiveMusicLibrarySchema.parse(payload) ?? {});
   });
 
   handle("hololive:player:queue:remove", async (_event, payload) => {

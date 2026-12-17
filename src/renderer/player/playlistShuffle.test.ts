@@ -21,6 +21,27 @@ function player(items: HololiveMusicResolvedItem[], current: HololiveMusicResolv
 }
 
 describe("playlist shuffle", () => {
+  it("shuffles a full library selection without repeats and restarts independently of playlists",()=>{
+    const items=tracks(Array.from({length:137},(_,i)=>String(i))).map(t=>({...t,id:t.youtubeVideoId}));
+    const data=player(items,items[0]);
+    data.state.playbackSourceType="library";
+    data.state.currentPlaylistId=null;
+    data.state.currentPlaylistItemId=null;
+    data.playlists=[];
+    const heard=new Set<string>();
+    let session:PlaylistShuffle|null=null;
+    for(let i=0;i<items.length;i++){
+      const current:string=session?.next?.youtubeVideoId ?? "0";
+      data.state.currentYoutubeVideoId=current;
+      expect(heard.has(current)).toBe(false);
+      heard.add(current);
+      session=syncPlaylistShuffle(session,data,"next",0.75,items);
+    }
+    expect(heard.size).toBe(items.length);
+    expect(session?.next).toBeNull();
+    expect(syncPlaylistShuffle(session,data,"restart",0,items)?.played.size).toBe(1);
+    expect(syncPlaylistShuffle(session,data,"sync",0)).toBeNull();
+  });
   it.each([2, 5, 100])("visits all %i distinct videos exactly once per pass, including at wraparound", size => {
     const ids = Array.from({ length: size }, (_, i) => String(i));
     const songs = tracks([...ids, ids[0], "unavailable"]);

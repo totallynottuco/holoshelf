@@ -120,7 +120,7 @@ import {
   getHololiveExpandedTalentIds
 } from "../../src/shared/hololiveTalentIdentity";
 import type {
-  HololiveMusicLibraryCollabScope,
+  HololiveMusicLibraryRequest,
   HololiveMusicLibrarySort,
   HololiveCustomSongUpsertRequest,
   HololiveMusicUnavailableResponse,
@@ -3922,24 +3922,12 @@ export class DatabaseService {
     });
   }
 
-  listHololiveMusicLibrary(filters: {
-    query?: string | null;
-    topicId?: HololiveMusicTopic | null;
-    marker?: HololiveMusicMarker | null;
-    sort?: HololiveMusicLibrarySort | null;
-    sourceKind?: HololiveMusicSourceKind | null;
-    talentId?: string | null;
-    collabScope?: HololiveMusicLibraryCollabScope | null;
-    offset?: number | null;
-    limit?: number | null;
-  } = {}): HololiveMusicLibraryResponse {
+  private musicLibraryQuery(filters: HololiveMusicLibraryRequest) {
     const where: string[] = [
       "NOT EXISTS (SELECT 1 FROM hololive_music_exclusions e WHERE e.youtube_video_id = v.youtube_video_id)",
       "COALESCE(v.official_catalog_active, 1) = 1"
     ];
     const params: unknown[] = [];
-    const limit = Math.min(Math.max(Math.round(filters.limit ?? 50), 1), 100);
-    const offset = Math.max(Math.round(filters.offset ?? 0), 0);
     const sort = filters.sort ?? "newest";
 
     if (filters.topicId) {
@@ -3955,7 +3943,7 @@ export class DatabaseService {
       params.push(filters.sourceKind);
     }
 
-    const filterTalentIds = getHololiveExpandedTalentIds(filters.talentId);
+    const filterTalentIds = [...new Set([filters.talentId, ...(filters.talentIds ?? [])].flatMap(getHololiveExpandedTalentIds))];
     if (filterTalentIds.length > 0) {
       const talentPlaceholders = filterTalentIds.map(() => "?").join(", ");
       where.push(
@@ -3967,9 +3955,10 @@ export class DatabaseService {
       params.push(...filterTalentIds, ...filterTalentIds, ...filterTalentIds, ...filterTalentIds);
     }
 
-    if (filters.collabScope === "solo") {
+    if (filters.collabScope === "solo" || filters.collabScope === "group") {
+      // Treat FUWAMOCO as one act, and use the exact complement for groups.
       where.push(
-        `(
+        `${filters.collabScope === "group" ? "NOT " : ""}(
           (
             json_array_length(v.owned_idol_ids_json) = 1
             AND json_array_length(v.featured_idol_ids_json) = 0
@@ -4034,7 +4023,9 @@ export class DatabaseService {
       }
     }
 
-    if (filters.marker) {
+    if (filters.marker === "unrated") {
+      where.push("COALESCE(cm.marker, vm.marker) IS NULL");
+    } else if (filters.marker) {
       if (!this.isHololiveMusicMarker(filters.marker)) {
         throw new Error(`Unsupported Hololive music marker: ${filters.marker}`);
       }
@@ -4044,30 +4035,34 @@ export class DatabaseService {
 
     const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
     const orderBySql = this.getHololiveMusicLibraryOrderBy(sort);
-    const total =
-      this.select<{ count: number }>(
-        `SELECT COUNT(*) AS count
-         FROM hololive_music_videos v
-         LEFT JOIN hololive_channels c ON c.id = v.channel_id
-         LEFT JOIN hololive_music_marker_keys cm ON cm.marker_key = NULLIF(${MUSIC_PERFORMANCE_SQL}, '')
-         LEFT JOIN hololive_music_marker_keys vm ON vm.marker_key = 'video:' || v.youtube_video_id
-         ${whereSql}`,
-        params
-      )[0]?.count ?? 0;
-
-    const idRows = this.select<{ youtube_video_id: string }>(
-      `SELECT v.youtube_video_id
-       FROM hololive_music_videos v
+    const from = `FROM hololive_music_videos v
        LEFT JOIN hololive_channels c ON c.id = v.channel_id
        LEFT JOIN hololive_music_video_stats s ON s.youtube_video_id = v.youtube_video_id
        LEFT JOIN hololive_music_marker_keys cm ON cm.marker_key = NULLIF(${MUSIC_PERFORMANCE_SQL}, '')
        LEFT JOIN hololive_music_marker_keys vm ON vm.marker_key = 'video:' || v.youtube_video_id
-       ${whereSql}
-       ${orderBySql}
-       LIMIT ? OFFSET ?`,
+       ${whereSql}`;
+    return { from, params, orderBySql };
+  }
+
+  // Snapshot the sorted selection without paging through full song records or writing queue rows.
+  listHololiveMusicLineup(filters: HololiveMusicLibraryRequest) {
+    const { from, params, orderBySql } = this.musicLibraryQuery(filters);
+    return this.select<{youtubeVideoId:string; title:string; channelName:string}>(
+      `SELECT v.youtube_video_id AS youtubeVideoId, COALESCE(NULLIF(v.song_name,''),v.title) AS title,
+              v.channel_name AS channelName ${from} ${orderBySql}`, params);
+  }
+
+  listHololiveMusicLibrary(filters: HololiveMusicLibraryRequest = {}): HololiveMusicLibraryResponse {
+    const { from, params, orderBySql } = this.musicLibraryQuery(filters);
+    const limit = Math.min(Math.max(Math.round(filters.limit ?? 50), 1), 100);
+    const offset = Math.max(Math.round(filters.offset ?? 0), 0);
+    const total = this.select<{ count: number }>(`SELECT COUNT(*) AS count ${from}`, params)[0]?.count ?? 0;
+    const idRows = this.select<{ youtube_video_id: string }>(
+      `SELECT v.youtube_video_id ${from} ${orderBySql} LIMIT ? OFFSET ?`,
       [...params, limit, offset]
     );
     const orderedIds = idRows.map((row) => row.youtube_video_id);
+    if (!orderedIds.length) return { rows: [], total, limit, offset };
     const rowsById = new Map(
       this.listHololiveMusicRows({ youtubeVideoIds: orderedIds, limit: Math.max(orderedIds.length, 1) }).map((row) => [
         row.youtubeVideoId,
@@ -4421,6 +4416,7 @@ export class DatabaseService {
     const snapshot = this.getPlayableHololiveMusicSnapshot(youtubeVideoId);
     this.setHololiveMusicPlayerStateRow({
       playbackSourceType: "library",
+      shuffleEnabled: false,
       currentQueueItemId: null,
       currentPlaylistId: null,
       currentPlaylistItemId: null,
@@ -4747,8 +4743,8 @@ export class DatabaseService {
     autoplayEnabled?: boolean | null;
   }): HololiveMusicPlayerData["state"] {
     const current = this.ensureHololiveMusicPlayerState();
-    const leavingPlaylist = current.playbackSourceType === "playlist" &&
-      input.playbackSourceType != null && input.playbackSourceType !== "playlist";
+    const leavingSequence = current.playbackSourceType !== "queue" &&
+      input.playbackSourceType != null && input.playbackSourceType !== current.playbackSourceType;
     const next = {
       playbackSourceType: input.playbackSourceType ?? current.playbackSourceType,
       currentQueueItemId:
@@ -4762,7 +4758,7 @@ export class DatabaseService {
           ? current.currentYoutubeVideoId ?? null
           : input.currentYoutubeVideoId ?? null,
       repeatMode: input.repeatMode ?? current.repeatMode,
-      shuffleEnabled: input.shuffleEnabled ?? (!leavingPlaylist && current.shuffleEnabled),
+      shuffleEnabled: input.shuffleEnabled ?? (!leavingSequence && current.shuffleEnabled),
       autoplayEnabled: input.autoplayEnabled ?? current.autoplayEnabled
     };
     if (!this.isHololiveMusicRepeatMode(next.repeatMode)) {

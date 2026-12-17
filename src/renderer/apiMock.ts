@@ -1,4 +1,5 @@
 import { trackerModules } from "../modules/registry";
+import { getHololiveExpandedTalentIds, isHololiveFuwamocoMemberTalentId } from "../shared/hololiveTalentIdentity";
 import { bracketPopularitySongCount } from "../shared/bracketPopularity";
 import {
   DEFAULT_HOLOLIVE_BOARD_NAME,
@@ -1184,7 +1185,7 @@ function mockQueueAdd(payload: IpcChannelMap["hololive:player:queue:add"]["reque
         ? {
             ...state,
             playbackSourceType: "queue",
-            shuffleEnabled: state.playbackSourceType !== "playlist" && state.shuffleEnabled,
+            shuffleEnabled: state.playbackSourceType === "queue" && state.shuffleEnabled,
             currentQueueItemId: item.id,
             currentPlaylistId: null,
             currentPlaylistItemId: null,
@@ -1223,7 +1224,7 @@ function mockQueueBulkAdd(payload: IpcChannelMap["hololive:player:queue:bulk-add
         ? {
             ...state,
             playbackSourceType: "queue",
-            shuffleEnabled: state.playbackSourceType !== "playlist" && state.shuffleEnabled,
+            shuffleEnabled: state.playbackSourceType === "queue" && state.shuffleEnabled,
             currentQueueItemId: items[0]?.id ?? null,
             currentPlaylistId: null,
             currentPlaylistItemId: null,
@@ -3664,6 +3665,7 @@ const mockBridge: HoloshelfBridge = {
           }
           return rows.slice(0, payload?.limit ?? 100) as IpcChannelMap[C]["response"];
         }
+      case "hololive:music:lineup":
       case "hololive:music:library":
         {
           const payload = (_payload ?? {}) as IpcChannelMap["hololive:music:library"]["request"];
@@ -3674,26 +3676,22 @@ const mockBridge: HoloshelfBridge = {
           if (payload?.sourceKind) {
             rows = rows.filter((row) => (row.sourceKind ?? "official") === payload.sourceKind);
           }
-          if (payload?.talentId) {
-            rows = rows.filter(
-              (row) =>
-                row.idolId === payload.talentId ||
-                row.participants.some((participant) => participant.idolId === payload.talentId) ||
-                row.ownedIdolIds.includes(payload.talentId ?? "") ||
-                row.featuredIdolIds.includes(payload.talentId ?? "")
-            );
+          const talents = new Set([payload?.talentId, ...(payload?.talentIds ?? [])].flatMap(getHololiveExpandedTalentIds));
+          if (talents.size) {
+            rows = rows.filter(row => [row.idolId,...row.ownedIdolIds,...row.featuredIdolIds,
+              ...row.participants.map(p=>p.idolId)].some(id=>id && talents.has(id)));
           }
-          if (payload?.collabScope === "solo") {
-            rows = rows.filter(
-              (row) =>
-                row.ownedIdolIds.length === 1 &&
-                row.featuredIdolIds.length === 0 &&
-                new Set(row.participants.map((participant) => participant.idolId)).size <= 1 &&
-                row.uploaderChannelKind !== "group"
-            );
+          if (payload?.collabScope && payload.collabScope!=="all") {
+            rows = rows.filter(row=>{
+              const participants = new Set(row.participants.map(p=>p.idolId));
+              const single = row.ownedIdolIds.length===1 && participants.size<=1;
+              const twins = row.ownedIdolIds.length>0 && [...row.ownedIdolIds,...participants].every(isHololiveFuwamocoMemberTalentId);
+              const solo = (single || twins) && !row.featuredIdolIds.length && row.uploaderChannelKind!=="group";
+              return solo === (payload.collabScope==="solo");
+            });
           }
           if (payload?.marker) {
-            rows = rows.filter((row) => row.marker === payload.marker);
+            rows = rows.filter((row) => (row.marker ?? "unrated") === payload.marker);
           }
           if (payload?.query) {
             const query = payload.query.toLowerCase();
@@ -3739,6 +3737,10 @@ const mockBridge: HoloshelfBridge = {
                   titleCompare(left, right)
               );
               break;
+          }
+          if (channel==="hololive:music:lineup") {
+            return rows.map(row=>({youtubeVideoId:row.youtubeVideoId,title:row.songName || row.title,
+              channelName:row.channelName})) as IpcChannelMap[C]["response"];
           }
           const offset = payload?.offset ?? 0;
           const limit = payload?.limit ?? 50;
@@ -4174,7 +4176,7 @@ const mockBridge: HoloshelfBridge = {
           mockHololivePlayerData.state = {
             ...mockHololivePlayerData.state,
             playbackSourceType: "playlist",
-            shuffleEnabled: Boolean(payload.itemId) && mockHololivePlayerData.state.shuffleEnabled,
+            shuffleEnabled: Boolean(payload.itemId) && mockHololivePlayerData.state.playbackSourceType !== "library" && mockHololivePlayerData.state.shuffleEnabled,
             currentQueueItemId: null,
             currentPlaylistId: playlist.id,
             currentPlaylistItemId: item.id,
@@ -4190,7 +4192,7 @@ const mockBridge: HoloshelfBridge = {
           mockHololivePlayerData.state = {
             ...mockHololivePlayerData.state,
             playbackSourceType: "library",
-            shuffleEnabled: mockHololivePlayerData.state.playbackSourceType !== "playlist" && mockHololivePlayerData.state.shuffleEnabled,
+            shuffleEnabled: false,
             currentQueueItemId: null,
             currentPlaylistId: null,
             currentPlaylistItemId: null,
@@ -4203,11 +4205,6 @@ const mockBridge: HoloshelfBridge = {
         return mockQueueAdd(_payload as IpcChannelMap["hololive:player:queue:add"]["request"]) as IpcChannelMap[C]["response"];
       case "hololive:player:queue:bulk-add":
         return mockQueueBulkAdd(_payload as IpcChannelMap["hololive:player:queue:bulk-add"]["request"]) as IpcChannelMap[C]["response"];
-      case "hololive:player:visible:play":
-        return mockQueueBulkAdd({
-          youtubeVideoIds: (_payload as IpcChannelMap["hololive:player:visible:play"]["request"]).youtubeVideoIds,
-          placement: "now"
-        }) as IpcChannelMap[C]["response"];
       case "hololive:player:queue:remove":
         {
           const payload = _payload as IpcChannelMap["hololive:player:queue:remove"]["request"];
@@ -4307,7 +4304,8 @@ const mockBridge: HoloshelfBridge = {
                 : payload.currentYoutubeVideoId,
             repeatMode: payload.repeatMode ?? mockHololivePlayerData.state.repeatMode,
             shuffleEnabled: payload.shuffleEnabled ?? (mockHololivePlayerData.state.shuffleEnabled &&
-              !(mockHololivePlayerData.state.playbackSourceType === "playlist" && payload.playbackSourceType && payload.playbackSourceType !== "playlist")),
+              !(mockHololivePlayerData.state.playbackSourceType !== "queue" && payload.playbackSourceType &&
+                payload.playbackSourceType !== mockHololivePlayerData.state.playbackSourceType)),
             autoplayEnabled: payload.autoplayEnabled ?? mockHololivePlayerData.state.autoplayEnabled,
             updatedAt: new Date().toISOString()
           };

@@ -468,13 +468,59 @@ describe("DatabaseService", () => {
       ]
     );
 
-    const ids = (collabScope?: "all" | "solo") =>
+    const ids = (collabScope?: "all" | "solo" | "group") =>
       database
         .listHololiveMusicLibrary({ talentId: "tokino-sora", collabScope, sort: "oldest", limit: 10 })
         .rows.map((row) => row.youtubeVideoId);
 
     expect(ids()).toEqual(["tokino-sora-solo", "gawr-gura-featured", "tokino-sora-group"]);
     expect(ids("solo")).toEqual(["tokino-sora-solo"]);
+    expect(ids("group")).toEqual(["gawr-gura-featured", "tokino-sora-group"]);
+    database.setHololiveMusicMarker({youtubeVideoId:"gawr-gura-featured",marker:"favorite"});
+    const query = {talentIds:["tokino-sora","gawr-gura"],collabScope:"group",marker:"favorite",topicId:"Original_Song"} as const;
+    const selection = {...query, talentIds:[...query.talentIds]};
+    expect(database.listHololiveMusicLineup(selection).map(r=>r.youtubeVideoId)).toEqual(["gawr-gura-featured"]);
+    expect(database.listHololiveMusicLibrary(selection).total).toBe(1);
+    expect(database.listHololiveMusicLineup({...selection,query:"not present"})).toEqual([]);
+    expect(database.listHololiveMusicLineup({...selection,marker:"unrated",topicId:"Music_Cover"})
+      .map(r=>r.youtubeVideoId)).toEqual(["tokino-sora-group"]);
+    expect(database.listHololiveMusicLibrary({...selection,marker:"unrated"}).rows).toEqual([]);
+  });
+
+  it("plays the full filtered library in page order without overwriting queue or playlist data", async ()=>{
+    const db=await createTempDatabase();
+    for(let i=0;i<138;i++){
+      seedHololiveBracketSong(db,{idolId:"tokoyami-towa",idolName:"Tokoyami Towa",channelId:"towa",
+        topicId:i<135?"Music_Cover":"Original_Song",suffix:String(i),viewCount:i,
+        publishedAt:"2025-02-01T00:00:00.000Z"});
+    }
+    db.run("UPDATE hololive_music_videos SET official_catalog_active=0 WHERE youtube_video_id='tokoyami-towa-31'");
+    db.excludeHololiveMusicVideo({youtubeVideoId:"tokoyami-towa-15"});
+    db.addHololiveMusicQueueItem({youtubeVideoId:"tokoyami-towa-135",placement:"end"});
+    db.setHololiveMusicMarker({youtubeVideoId:"tokoyami-towa-135",marker:"favorite"});
+    db.createHololiveMusicPlaylist("My songs");
+    const before=db.getHololiveMusicPlayerData();
+    for(const sort of ["oldest","newest","views_asc","views_desc"] as const){
+      const filters={talentIds:["tokoyami-towa"],topicId:"Music_Cover" as const,sort,collabScope:"solo" as const,marker:"unrated" as const};
+      const ids=db.listHololiveMusicLineup(filters).map(r=>r.youtubeVideoId);
+      expect(ids).toHaveLength(133);
+      expect(new Set(ids).size).toBe(133);
+      expect(ids).not.toContain("tokoyami-towa-15");
+      expect(ids).not.toContain("tokoyami-towa-31");
+      const pages=[0,50,100].flatMap(offset=>db.listHololiveMusicLibrary({...filters,limit:50,offset}).rows);
+      expect(ids).toEqual(pages.map(row=>row.youtubeVideoId));
+      if(sort==="views_desc")expect(ids[0]).toBe("tokoyami-towa-134");
+    }
+    expect(db.getHololiveMusicPlayerData()).toEqual(before);
+    const start = () => db.updateHololiveMusicPlayerState({
+      playbackSourceType:"library", currentYoutubeVideoId:"tokoyami-towa-1", shuffleEnabled:true
+    });
+    start();
+    expect(db.updateHololiveMusicPlayerState({playbackSourceType:"library",currentYoutubeVideoId:"tokoyami-towa-2"}).state.shuffleEnabled).toBe(true);
+    expect(db.playHololiveMusicVideo("tokoyami-towa-3").state.shuffleEnabled).toBe(false);
+    start();
+    expect(db.updateHololiveMusicPlayerState({playbackSourceType:"queue",currentQueueItemId:before.queue[0].id,
+      currentYoutubeVideoId:before.queue[0].youtubeVideoId}).state.shuffleEnabled).toBe(false);
   });
 
   it("exports manual backups and replaces the database only from valid backup files", async () => {

@@ -2361,34 +2361,21 @@ test("@smoke uses the Hololive player route with playlists and queue actions", a
 
   await page.getByRole("button", { name: "Library", exact: true }).click();
   await page.getByRole("button", {name: "Filter and sort"}).click();
-  await page.getByRole("combobox", { name: "Song type" }).click();
-  await page.getByRole("listbox", { name: "Song type" }).getByRole("option", { name: "Originals" }).click();
-  await expect(page.getByRole("combobox", { name: "Song type" })).toContainText("Originals");
-  await page.getByRole("combobox", { name: "Song type" }).click();
-  await page.getByRole("listbox", { name: "Song type" }).getByRole("option", { name: "All" }).click();
-
-  await page.getByRole("combobox", { name: "Sort songs" }).click();
-  await page.getByRole("listbox", { name: "Sort songs" }).getByRole("option", { name: "Most views" }).click();
-  await expect(page.getByRole("combobox", { name: "Sort songs" })).toContainText("Most views");
-  await page.getByRole("combobox", { name: "Sort songs" }).click();
-  await page.getByRole("listbox", { name: "Sort songs" }).getByRole("option", { name: "Newest" }).click();
-  await expect(page.getByRole("combobox", { name: "Sort songs" })).toContainText("Newest");
-
-  const talentFilter = page.getByRole("combobox", { name: "Talent" });
-  await talentFilter.click();
+  const filters = page.getByRole("dialog",{name:"Library filters"});
+  const choice = (label:string, name:string)=>filters.getByRole("group",{name:label,exact:true})
+    .getByRole("button",{name,exact:true});
+  for (const [group, option, reset] of [["Type","Originals","All"],["Sort","Most views","Newest"],
+    ["Vocals","Solo","All"],["Rating","Favorite","All"]]) {
+    await choice(group,option).click();
+    await expect(choice(group,option)).toHaveAttribute("aria-pressed","true");
+    await choice(group,reset).click();
+  }
+  const talentFilter = filters.getByRole("searchbox",{name:"Search members"});
   await talentFilter.fill("sora");
-  await page.getByRole("listbox", { name: "Talent" }).getByRole("option", { name: "Tokino Sora" }).click();
-  await expect(talentFilter).toHaveValue("Tokino Sora");
-  await talentFilter.click();
-  await talentFilter.fill("all");
-  await page.getByRole("listbox", { name: "Talent" }).getByRole("option", { name: "All talents" }).click();
-  await expect(talentFilter).toHaveValue("All talents");
-
-  await page.getByRole("combobox", { name: "Collaboration scope" }).click();
-  await page.getByRole("listbox", { name: "Collaboration scope" }).getByRole("option", { name: "Solo" }).click();
-  await expect(page.getByRole("combobox", { name: "Collaboration scope" })).toContainText("Solo");
-  await page.getByRole("combobox", { name: "Collaboration scope" }).click();
-  await page.getByRole("listbox", { name: "Collaboration scope" }).getByRole("option", { name: "All songs" }).click();
+  await choice("Members","Tokino Sora").click();
+  await expect(choice("Members","Tokino Sora")).toHaveAttribute("aria-pressed","true");
+  await filters.getByRole("button",{name:"Clear members"}).click();
+  await expect(choice("Members","Tokino Sora")).toHaveAttribute("aria-pressed","false");
 
   await page.getByRole("button", {name: "Filter and sort"}).click();
   await page.getByRole("combobox", { name: "Songs per page" }).click();
@@ -2567,7 +2554,7 @@ test("Player divider resizes songs and video without restarting playback", async
   const row = page.locator(".hololive-library-row").first();
   const frame = page.locator(".hololive-persistent-player iframe");
   const width = (element: Locator) => element.evaluate(el => Math.round(el.getBoundingClientRect().width));
-  await page.getByTitle("Play visible songs from the top").click();
+  await page.getByRole("button",{name:/^Play all \(/}).click();
   await expect(page.locator(".hs-peek strong")).toBeVisible();
   await expect(frame).toBeVisible();
   await frame.evaluate(el => el.setAttribute("data-initial", "true"));
@@ -2716,7 +2703,7 @@ test("Compact Player starts and controls songs with the video collapsed", async 
   await button("Expand browser").click();
   await expect(deck).toHaveCSS("height", "92px");
   await centered();
-  await page.getByTitle("Play visible songs from the top").click();
+  await page.getByRole("button",{name:/^Play all \(/}).click();
   await expect(frame).toBeAttached();
   await expect(frame).toBeHidden();
   await expect(button("Pause")).toBeVisible();
@@ -2845,9 +2832,99 @@ test("Player layout changes keep the live iframe, transport, search and download
   await expect(frame).toHaveAttribute("data-initial", "true");
 });
 
+test("Player filters intersect favorites, members, type and vocals in a compact panel", async ({page}) => {
+  await page.evaluate(async () => {
+    const path = "/src/renderer/apiMock.ts", {api} = await import(path);
+    for (const youtubeVideoId of ["tokino-sora-mock-original", "tokino-sora-mock-cover"]) {
+      await api.invoke("hololive:music-marker:set", {youtubeVideoId, marker:"favorite"});
+    }
+  });
+  await page.setViewportSize({width:1120,height:730});
+  await page.getByRole("link", {name:"Player"}).click();
+  const toggle = page.getByRole("button",{name:"Filter and sort"});
+  const panel = page.getByRole("dialog",{name:"Library filters"});
+  const choice = (label:string, name:string) => panel.getByRole("group",{name:label,exact:true})
+    .getByRole("button",{name,exact:true});
+  const play = page.locator(".lf-play");
+  const shuffle = page.getByRole("button",{name:"Shuffle all"});
+  await expect(play).toHaveText("Play all (5)");
+  await page.getByRole("separator",{name:"Player width"}).press("End");
+  await toggle.click();
+  for (const [width,height] of [[1120,730],[960,640],[1600,900]]) {
+    await page.setViewportSize({width,height});
+    await expect.poll(()=>panel.evaluate(el=>{
+      const rect=el.getBoundingClientRect();
+      return rect.left>=0 && rect.right<=innerWidth && rect.bottom<=innerHeight &&
+        el.scrollWidth<=el.clientWidth && Array.from(el.querySelectorAll(".lf-row button")).every(b=>b.scrollWidth<=b.clientWidth+1);
+    })).toBe(true);
+  }
+  await panel.getByRole("searchbox").fill("sora");
+  await choice("Members","Tokino Sora").click();
+  await choice("Rating","Favorite").click();
+  await expect(play).toHaveText("Play all (2)");
+  await choice("Type","Originals").click();
+  await choice("Vocals","Solo").click();
+  await expect(panel).toContainText("1 song");
+  await expect(play).toHaveText("Play all (1)");
+  await choice("Vocals","Group").click();
+  await expect(play).toHaveText("Play all (0)");
+  await expect(play).toBeDisabled();
+  await expect(shuffle).toBeDisabled();
+  await choice("Vocals","Solo").click();
+  await choice("Type","Covers").click();
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(page.locator(".hololive-library-row")).toHaveCount(1);
+  await play.click();
+  await expect(page.locator(".hs-meta strong")).toHaveText("Tokino Sora Cover Song");
+  await page.getByRole("button",{name:"Remove Covers"}).click();
+  await expect(play).toHaveText("Play all (2)");
+  await toggle.click();
+  await panel.getByRole("button",{name:"Reset",exact:true}).click();
+  await expect(play).toHaveText("Play all (5)");
+  await expect(page.locator(".hs-chips")).toHaveCount(0);
+});
+
+test("Player Shuffle all keeps its lineup when browsing and stops after one pass", async ({page}) => {
+  await page.getByRole("link",{name:"Player"}).click();
+  const all = page.locator(".lf-play");
+  const current = page.locator(".hs-meta strong");
+  const next = page.getByTitle("Next",{exact:true});
+  const shuffle = page.getByRole("button",{name:"Shuffle all"});
+  const mode = page.getByTitle("Shuffle",{exact:true});
+  await expect(all).toHaveText("Play all (5)");
+  const songs = await page.locator(".hololive-library-row strong").allInnerTexts();
+  await shuffle.click();
+  await expect(mode).toHaveAttribute("aria-pressed","true");
+  await page.getByRole("button",{name:"Filter and sort"}).click();
+  await page.getByRole("group",{name:"Type",exact:true}).getByRole("button",{name:"Covers"}).click();
+  await page.getByRole("button",{name:"Close filters"}).click();
+  await expect(all).toHaveText("Play all (1)");
+  const heard=[await current.innerText()];
+  for (let i=1; i<songs.length; i++) {
+    const upcoming = await page.locator(".hs-peek strong").innerText();
+    await next.click();
+    await expect(current).toHaveText(upcoming);
+    heard.push(upcoming);
+  }
+  expect(heard.sort()).toEqual(songs.sort());
+  await expect(next).toBeDisabled();
+  await all.click();
+  await expect(mode).toHaveAttribute("aria-pressed","false");
+  await expect(current).toHaveText("Tokino Sora Cover Song");
+  await expect(next).toBeDisabled();
+  await page.getByRole("button",{name:"Remove Covers"}).click();
+  await expect(all).toHaveText("Play all (5)");
+  await shuffle.click();
+  await expect(next).toBeEnabled();
+  await page.locator(".hololive-library-row:not(.playing) .hs-library-song").first().click();
+  await expect(mode).toHaveAttribute("aria-pressed","false");
+  await expect(next).toBeDisabled();
+});
+
 test("Player queue preview matches shuffle, Play next, repeat and autoplay", async ({page}) => {
   await page.getByRole("link", {name: "Player"}).click();
-  await page.getByTitle("Play visible songs from the top").click();
+  await page.getByRole("button",{name:/^Play all \(/}).click();
   const current = page.locator(".hs-meta strong");
   const upcoming = page.locator(".hs-peek strong");
   const ended = () => page.evaluate(() => (window as typeof window & {__holoshelfYoutubeEmitEnded: () => void}).__holoshelfYoutubeEmitEnded());
