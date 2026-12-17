@@ -716,12 +716,12 @@ export function HololivePlayerPage() {
     const disabled = !playlist.items?.some(item => item.available);
     return (
       <div className="hololive-playlist-row-actions">
-        {expandedPlaylistId===playlist.id && <button type="button" aria-label={"Import from YouTube into "+playlist.name}
-          onClick={()=>setImporting(true)}><ListVideo/></button>}
         <button type="button" disabled={disabled} onClick={() => void playPlaylistItem(playlist.id)}
           title="Play playlist" aria-label={"Play " + playlist.name}><Play fill="currentColor" /></button>
         <button type="button" onClick={() => void shufflePlaylist(playlist)} disabled={disabled}
           title="Shuffle play" aria-label={"Shuffle play " + playlist.name}><Shuffle /></button>
+        {expandedPlaylistId===playlist.id && <button type="button" aria-label={"Import from YouTube into "+playlist.name}
+          onClick={()=>setImporting(true)}><ListVideo/></button>}
         {!playlist.systemId && <>
           <button type="button" onClick={() => startRenamePlaylist(playlist.id, playlist.name)}
             title="Rename playlist" aria-label={"Rename " + playlist.name}><Pencil /></button>
@@ -1040,7 +1040,7 @@ export function HololivePlayerPage() {
 
           {tab === "Playlists" && <section ref={playlistPanel} className="hololive-playlist-panel" aria-label="Saved playlists">
             {!expandedPlaylistId && <div className="hs-actions pi-actions">
-              <span>{data?.playlists.length ?? 0} playlists</span>
+              <span>{data?.playlists.length ?? 0} {data?.playlists.length===1 ? "playlist" : "playlists"}</span>
               <div className="hs-spacer" />
               <button type="button" className="hs-text" aria-label="Import from YouTube" onClick={()=>setImporting(true)}>
                 <ListVideo/> Import
