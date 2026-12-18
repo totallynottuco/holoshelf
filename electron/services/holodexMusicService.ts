@@ -670,7 +670,10 @@ export class HolodexMusicService {
         apiKey, maxRequests, windowMs,
         client: new HolodexApiClient(apiKey, this.fetcher, {
           ...HOLODEX_FULL_REFRESH_RATE_LIMIT, maxRequests, windowMs,
-          onRateLimitWait: (waitMs) => this.reportProgress(`Holodex quota cooldown: waiting ${(waitMs / 1000).toFixed(1)}s`)
+          onRateLimitWait: (waitMs) => this.reportProgress(`Holodex quota cooldown: waiting ${(waitMs / 1000).toFixed(1)}s`),
+          onServerRetry: (status, waitMs) => this.reportProgress(
+            `Holodex ${status === 522 ? "connection timeout" : "server error"} (HTTP ${status}). Retrying in ${(waitMs / 1000).toFixed(1)}s.`
+          )
         }, this.responseCache)
       };
     }

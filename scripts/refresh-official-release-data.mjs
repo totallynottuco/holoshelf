@@ -655,6 +655,10 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(error);
+  if (error instanceof Error && /Holodex.*\(HTTP 5\d\d\)/.test(error.message)) {
+    console.error(`[release-data] ${error.message} No new catalog was generated.`);
+  } else {
+    console.error(error);
+  }
   process.exit(1);
 });

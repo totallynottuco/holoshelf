@@ -30,6 +30,54 @@ describe("Holodex client helpers", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("shares the Holodex outage delay across workers without reporting a quota wait", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(0);
+      const onRateLimitWait = vi.fn(), onServerRetry = vi.fn();
+      const fetcher = vi.fn()
+        .mockResolvedValueOnce(new Response("timeout", { status: 522, headers: { "Retry-After": "120" } }))
+        .mockImplementation(async () => Response.json([]));
+      const client = new HolodexApiClient(null, fetcher, {
+        maxRequests: 76, windowMs: 120000, onRateLimitWait, onServerRetry
+      });
+      const first = client.fetchChannelsPage();
+      await vi.advanceTimersByTimeAsync(0);
+      const second = client.fetchChannelsPage();
+      await vi.advanceTimersByTimeAsync(119999);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(onServerRetry).toHaveBeenCalledExactlyOnceWith(522, 120000);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await Promise.all([first, second])).toEqual([[], []]);
+      expect(client.getRequestMetrics()).toEqual({ requests: 3, retries: 1 });
+      expect(client.getQuotaWaitMs()).toBe(0);
+      expect(onRateLimitWait).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("stops after a persistent 522, hides the gateway payload and respects the last Retry-After", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(0);
+      const fetcher = vi.fn(async () => new Response("gateway diagnostics", {
+        status: 522, headers: { "Retry-After": "120" }
+      }));
+      const client = new HolodexApiClient(null, fetcher);
+      const failure = expect(client.fetchChannelsPage()).rejects.toThrow(
+        /^Cloudflare could not connect to Holodex \(HTTP 522\)\. Retry in 120s or later\.$/
+      );
+      await vi.advanceTimersByTimeAsync(240000);
+      await failure;
+      expect(client.getRequestMetrics()).toEqual({ requests: 3, retries: 2 });
+      fetcher.mockResolvedValueOnce(Response.json([]));
+      const retry = client.fetchChannelsPage();
+      await vi.advanceTimersByTimeAsync(119999);
+      expect(fetcher).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await retry).toEqual([]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("enforces the same rolling quota across simultaneous requests", async () => {
     vi.useFakeTimers();
     try {

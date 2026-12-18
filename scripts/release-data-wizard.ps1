@@ -218,7 +218,13 @@ try {
     Remove-Item Env:\YOUTUBE_API_KEY -ErrorAction SilentlyContinue
   }
 
-  Invoke-Npm $refreshArguments
+  try {
+    Invoke-Npm $refreshArguments
+  } catch {
+    if ($_.Exception.Message -notlike "npm run release:data:refresh*failed with exit code *") { throw }
+    Write-Host "Data refresh stopped. No installation or GitHub publish was attempted." -ForegroundColor Yellow
+    exit 1
+  }
 
   if ($updateMode -eq "data-only" -or ($updateMode -eq "silent-publish" -and $installedAppExists)) {
     $timer = [Diagnostics.Stopwatch]::StartNew()

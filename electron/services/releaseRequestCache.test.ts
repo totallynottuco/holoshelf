@@ -14,6 +14,23 @@ function directory() {
 afterEach(() => { vi.restoreAllMocks(); directories.splice(0).forEach((value) => fs.rmSync(value, { recursive: true, force: true })); });
 
 describe("unfinished release request cache", () => {
+  it("starts a fresh data version after a failed first request but keeps a real checkpoint", async () => {
+    let now = 1000;
+    const options = { directory: directory(), scope: "db", now: () => now, log: vi.fn() };
+    const url = "https://holodex.net/api/v2/channels";
+    const failed = new ReleaseRequestCache(options);
+    await failed.write(url, {}, new Response("timeout", { status: 522 }));
+    now += 300000;
+    const retry = new ReleaseRequestCache(options);
+    expect(retry.getMetrics().startedAt).toBe(now);
+    expect(options.log).not.toHaveBeenCalled();
+    await retry.write(url, {}, Response.json([{ id: "channel" }]));
+    now += 300000;
+    const resumed = new ReleaseRequestCache(options);
+    expect(resumed.getMetrics().startedAt).toBe(retry.getMetrics().startedAt);
+    expect(await (await resumed.read(url, {}))?.json()).toEqual([{ id: "channel" }]);
+  });
+
   it("resumes identical requests across processes without spending request quota", async () => {
     const root = directory();
     const initial = new ReleaseRequestCache({ directory: root, scope: "release-db" });

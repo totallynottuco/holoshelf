@@ -34,8 +34,12 @@ export class ReleaseRequestCache implements HolodexResponseCache {
       const age = this.now() - manifest.startedAt;
       if (!options.fresh && !manifest.completed && manifest.schema === 1 && typeof manifest.startedAt === "number" &&
         Number.isFinite(age) && age >= 0 && age < this.maxAgeMs) {
-        startedAt = manifest.startedAt;
-        options.log?.(`Resuming unfinished Holodex fetch started ${(age / 60000).toFixed(1)} minute(s) ago`);
+        // An outage on the very first request leaves only the manifest. A later
+        // successful run should use its own timestamp when there is nothing to resume.
+        if (fs.readdirSync(this.directory).some(name => /^[a-f0-9]{64}\.json$/.test(name))) {
+          startedAt = manifest.startedAt;
+          options.log?.(`Resuming unfinished Holodex fetch started ${(age / 60000).toFixed(1)} minute(s) ago`);
+        }
       } else {
         fs.rmSync(this.directory, { recursive: true, force: true });
       }

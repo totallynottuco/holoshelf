@@ -39,6 +39,7 @@ type HolodexClientRateLimit = {
   maxRetries?: number;
   requestTimeoutMs?: number;
   onRateLimitWait?: (waitMs: number) => void;
+  onServerRetry?: (status: number, waitMs: number) => void;
 };
 
 export interface HolodexResponseCache {
@@ -301,6 +302,7 @@ export function normalizeHolodexVideoItemDetail(
 export class HolodexApiClient {
   private requestTimestamps: number[] = [];
   private retryAfterUntil = 0;
+  private serverRetryUntil = 0;
   private requestCount = 0;
   private retryCount = 0;
   private announcedWaitUntil = 0;
@@ -520,13 +522,22 @@ export class HolodexApiClient {
         continue;
       }
       this.observeServerQuota(response);
-      if (response.status >= 500 && transientAttempts < 2) {
-        this.retryCount += 1;
+      if (response.status >= 500) {
         const delay = response.headers.has("retry-after")
           ? this.getRetryDelayMs(response, transientAttempts + 1) : 500 * 2 ** transientAttempts;
-        transientAttempts += 1;
+        // Pause every worker before releasing the response. A server outage is
+        // independent of the API quota and must not inflate the quota wait metric.
+        const now = Date.now();
+        const alreadyWaiting = now < this.serverRetryUntil;
+        this.serverRetryUntil = Math.max(this.serverRetryUntil, now + delay);
         await response.body?.cancel();
-        this.retryAfterUntil = Math.max(this.retryAfterUntil, Date.now() + delay);
+        if (transientAttempts >= 2) {
+          const reason = response.status === 522 ? "Cloudflare could not connect to Holodex" : "Holodex is unavailable";
+          throw new Error(`${reason} (HTTP ${response.status}). Retry in ${Math.ceil(delay / 1000)}s or later.`);
+        }
+        this.retryCount += 1;
+        transientAttempts += 1;
+        if (!alreadyWaiting) this.rateLimit?.onServerRetry?.(response.status, delay);
         continue;
       }
       if (response.status !== 429 || attempt >= maxRetries) {
@@ -570,6 +581,10 @@ export class HolodexApiClient {
 
     for (;;) {
       const now = Date.now();
+      if (now < this.serverRetryUntil) {
+        await this.sleep(this.serverRetryUntil - now);
+        continue;
+      }
       if (now < this.retryAfterUntil) {
         this.announceWait(this.retryAfterUntil - now);
         await this.waitForQuota(this.retryAfterUntil - now);
