@@ -13,6 +13,16 @@ function databasePath() {
   return path.join(directory, "holoshelf.sqlite");
 }
 
+// Count real queries without retaining the full results of every SELECT in a spy.
+class StartupDatabase extends DatabaseService {
+  rosterReads = 0;
+
+  override select<T extends Record<string, unknown>>(sql: string, params: unknown[] = []): T[] {
+    if (/\bFROM\s+hololive_idols\b/i.test(sql)) this.rosterReads++;
+    return super.select<T>(sql, params);
+  }
+}
+
 function seedLegacyRows(db: DatabaseService, statements: string) {
   db.run("PRAGMA foreign_keys = OFF");
   db.transaction(() => {
@@ -102,11 +112,13 @@ describe("database startup persistence", () => {
 
   it("cascades bracket and catalog deletes after repeated saves in the same session", async () => {
     const file = databasePath();
-    const db = new DatabaseService(file, undefined, {
+    const db = new StartupDatabase(file, undefined, {
       initializedDatabaseBytes: fs.readFileSync("resources/seed/holoshelf-template.sqlite"),
       createBackups: false
     });
     await db.init();
+    // About ten reads per startup. Allow extra maintenance passes, never one per song or channel.
+    expect(db.rosterReads).toBeLessThanOrEqual(20);
     const bracket = await db.createHololiveBracket({ size: "RO16", format: "double_elimination" });
     const video = bracket.entries[0].youtubeVideoId;
     const item = db.select<{ item_id: string }>(
@@ -123,11 +135,16 @@ describe("database startup persistence", () => {
     expect(db.hasHololiveMusicPersonalReferences(video)).toBe(false);
     db.run("DELETE FROM catalog_items WHERE id=?", [item]);
     expect(db.select("PRAGMA foreign_keys")).toEqual([{ foreign_keys: 1 }]);
-    const saved = new DatabaseService(file, undefined, {
+    // Verify the cascades before any startup repair can mask a broken connection setting.
+    expect(db.select("PRAGMA foreign_key_check")).toEqual([]);
+    expect(db.select("SELECT 1 FROM hololive_music_videos WHERE item_id=?", [item])).toEqual([]);
+    const saved = new StartupDatabase(file, undefined, {
       createBackups: false,
       persistWrites: false
     });
     await saved.init();
+    expect(saved.rosterReads).toBeLessThanOrEqual(20);
+    expect(saved.select("SELECT 1 FROM hololive_music_videos WHERE item_id=?", [item])).toEqual([]);
     expect(saved.select("PRAGMA foreign_key_check")).toEqual([]);
     expect(saved.select("SELECT 1 FROM hololive_bracket_matches WHERE bracket_id=?", [bracket.id])).toEqual([]);
     expect(saved.select("SELECT 1 FROM hololive_bracket_entries WHERE bracket_id=?", [bracket.id])).toEqual([]);

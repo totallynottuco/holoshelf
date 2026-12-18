@@ -258,6 +258,19 @@ const HOLOLIVE_PERFORMER_ALIAS_IDOL_IDS: Record<string, string[]> = {
   "百灯キョーコ": ["hyakuto-kyoko"]
 };
 
+type HololiveIdolMetadata = ReadonlyMap<string, {
+  name: string;
+  sortOrder: number;
+  source: HololiveIdol["source"];
+  channelId: string | null;
+}>;
+
+interface HololivePerformers {
+  idolMetadata: HololiveIdolMetadata;
+  aliasMap: ReadonlyMap<string, readonly string[]>;
+  aliasesByFirstWord: ReadonlyMap<string, readonly string[]>;
+}
+
 interface HololiveChannelContext {
   mainChannelToIdols: Map<string, string[]>;
   linkedChannelToIdols: Map<string, string[]>;
@@ -1936,7 +1949,7 @@ export class DatabaseService {
           inactive: false
         }
       ], now);
-      this.mergeHololiveChannelIdolIds(channelId, "main", [id], now);
+      this.mergeHololiveChannelIdolIds(channelId, "main", [id], this.getHololiveIdolMetadataMap(), now);
       for (const board of this.listHololiveTierBoardSummaries()) {
         this.ensureHololiveBoardPlacements(board.id);
       }
@@ -2160,11 +2173,12 @@ export class DatabaseService {
       const sourceEligibleRows = bundle.rows.filter(
         (row) => !getRowCleanupReason(row, {}, bundle.detailCache)
       );
+      const performers = this.getHololivePerformers();
       let channelContext = this.getHololiveChannelContext();
       matchedRows = sourceEligibleRows.filter(
         (row) =>
           !excludedVideoIds.has(row.youtubeVideoId) &&
-          this.shouldImportHolodexMusicRow(row, bundle.detailCache[row.youtubeVideoId], channelContext)
+          this.shouldImportHolodexMusicRow(row, bundle.detailCache[row.youtubeVideoId], channelContext, performers.idolMetadata)
       );
       let matchedDetails = this.pickHolodexDetailsForRows(bundle.detailCache, matchedRows);
 
@@ -2175,7 +2189,7 @@ export class DatabaseService {
       matchedRows = matchedRows.filter(
         (row) =>
           !excludedVideoIds.has(row.youtubeVideoId) &&
-          this.shouldImportHolodexMusicRow(row, matchedDetails[row.youtubeVideoId], channelContext)
+          this.shouldImportHolodexMusicRow(row, matchedDetails[row.youtubeVideoId], channelContext, performers.idolMetadata)
       );
       matchedDetails = this.pickHolodexDetailsForRows(bundle.detailCache, matchedRows);
       const matchedDuplicateRemovals = this.filterHolodexDuplicateRemovals(bundle.duplicateRemovals, matchedRows);
@@ -2197,7 +2211,7 @@ export class DatabaseService {
       this.captureHololiveMusicReleaseDates(bundle.rows, bundle.detailCache);
       this.upsertHolodexDetailCache(matchedDetails);
       this.upsertHolodexDuplicateRemovals(matchedDuplicateRemovals, runId);
-      this.upsertHolodexMusicRows(matchedRows, matchedDetails, channelContext, runId);
+      this.upsertHolodexMusicRows(matchedRows, matchedDetails, channelContext, performers, runId);
       this.upsertKnownHololiveDuplicateReplacementRows(runId);
       canonicalDuplicateCount = this.applyStoredHololiveDuplicateRemovalRows(runId, verifiedVideoIds);
       canonicalDuplicateCount += this.purgeCanonicalTopicDuplicateRows(runId);
@@ -3184,28 +3198,27 @@ export class DatabaseService {
     const itemId = existing?.item_id || this.getCustomYoutubeMusicItemId(youtubeVideoId);
     const youtubeUrl = `https://www.youtube.com/watch?v=${youtubeVideoId}`;
     const songName = input.songName?.trim() || title;
-    const channelMap = this.getHololiveIdolChannelMap();
     const primaryOwnerId = ownerIdolIds[0];
-    const primaryOwnerName = idolMetadata.get(primaryOwnerId)?.name ?? primaryOwnerId;
-    const channelId = input.channelId?.trim() || channelMap.get(primaryOwnerId)?.channelId || `custom:${primaryOwnerId}`;
-    const channelName = input.channelName?.trim() || channelMap.get(primaryOwnerId)?.channelName || primaryOwnerName;
+    const primaryOwner = idolMetadata.get(primaryOwnerId);
+    const channelId = input.channelId?.trim() || primaryOwner?.channelId || `custom:${primaryOwnerId}`;
+    const channelName = input.channelName?.trim() || (primaryOwner?.name ?? primaryOwnerId);
     const participants = this.normalizeStoredHololiveMusicParticipants(
       [
         ...ownerIdolIds.map((idolId) => ({
           idolId,
           role: "primary" as const,
-          channelId: channelMap.get(idolId)?.channelId ?? null
+          channelId: idolMetadata.get(idolId)?.channelId ?? null
         })),
         ...featuredIdolIds.map((idolId) => ({
           idolId,
           role: "collab" as const,
-          channelId: channelMap.get(idolId)?.channelId ?? null
+          channelId: idolMetadata.get(idolId)?.channelId ?? null
         }))
       ],
       idolMetadata
     );
     const participantsJson = this.stringifyHololiveMusicParticipants(participants, idolMetadata);
-    const participantIdolIdsJson = this.stringifyIdolIdArray(this.getParticipantIdolIds(participants, idolMetadata));
+    const participantIdolIdsJson = this.stringifyParticipantIdolIds(participants, idolMetadata);
     const canonicalSongKey = songName
       ? buildHololiveMusicSongKey({ songName, title })
       : buildDuplicateTitleCore(title, { channelName });
@@ -5426,7 +5439,7 @@ export class DatabaseService {
 
   private normalizeIdolIdArray(
     values: Array<string | null | undefined>,
-    idolMetadata = this.getHololiveIdolMetadataMap()
+    idolMetadata: HololiveIdolMetadata
   ): string[] {
     const unique = [...new Set(values.map((value) => value?.trim() ?? "").filter(Boolean))];
     unique.sort((left, right) => {
@@ -5439,7 +5452,7 @@ export class DatabaseService {
 
   private stringifyIdolIdArray(
     values: Array<string | null | undefined>,
-    idolMetadata = this.getHololiveIdolMetadataMap()
+    idolMetadata: HololiveIdolMetadata
   ): string {
     const unique = this.normalizeIdolIdArray(values, idolMetadata);
     return JSON.stringify(unique);
@@ -5454,11 +5467,12 @@ export class DatabaseService {
     songName?: string | null;
     channelId: string;
     effectiveOwnerChannelId?: string | null;
-  }, idolMetadata = this.getHololiveIdolMetadataMap()): string[] {
+  }, performers: HololivePerformers): string[] {
+    const { idolMetadata } = performers;
     const explicitPerformerIds = this.normalizeIdolIdArray(
       [
-        ...this.inferHololivePerformerIdolsFromText(input.songName, idolMetadata),
-        ...this.inferHololivePerformerIdolsFromText(input.title, idolMetadata)
+        ...this.inferHololivePerformerIdolsFromText(input.songName, performers),
+        ...this.inferHololivePerformerIdolsFromText(input.title, performers)
       ],
       idolMetadata
     );
@@ -5475,27 +5489,24 @@ export class DatabaseService {
 
   private inferHololivePerformerIdolsFromText(
     value: string | null | undefined,
-    idolMetadata = this.getHololiveIdolMetadataMap()
+    { idolMetadata, aliasMap, aliasesByFirstWord }: HololivePerformers
   ): string[] {
     const text = normalizeHololiveMusicText(value ?? "").trim();
     if (!text) {
       return [];
     }
 
-    const aliasMap = this.getHololivePerformerAliasMap(idolMetadata);
     const performerSegments = [
       text,
       ...[...text.matchAll(/[\(\[\u3010\uFF08]([^\)\]\u3011\uFF09]+)[\)\]\u3011\uFF09]/gu)].map((match) => match[1])
     ];
     const inferredIds: string[] = [];
-    const addAliasesFromText = (candidateText: string) => {
-      const normalizedCandidateText = buildNormalizedHololiveMusicKey(candidateText);
-      if (!normalizedCandidateText) {
-        return;
-      }
-      for (const [alias, idolIds] of aliasMap) {
-        if (alias.length >= 3 && this.normalizedTextContainsAlias(normalizedCandidateText, alias)) {
-          inferredIds.push(...idolIds);
+    const addAliasesFromText = (normalizedText: string) => {
+      for (const word of new Set(normalizedText.split(" "))) {
+        for (const alias of aliasesByFirstWord.get(word) ?? []) {
+          if (this.normalizedTextContainsAlias(normalizedText, alias)) {
+            inferredIds.push(...(aliasMap.get(alias) ?? []));
+          }
         }
       }
     };
@@ -5525,10 +5536,10 @@ export class DatabaseService {
         if (aliasMap.has(normalizedCandidate)) {
           inferredIds.push(...(aliasMap.get(normalizedCandidate) ?? []));
         } else {
-          addAliasesFromText(candidate);
+          addAliasesFromText(normalizedCandidate);
         }
       }
-      addAliasesFromText(segment);
+      addAliasesFromText(normalizedSegment);
     }
 
     return this.normalizeIdolIdArray(inferredIds, idolMetadata);
@@ -5537,7 +5548,7 @@ export class DatabaseService {
   private textReferencesAnyHololiveIdol(
     value: string | null | undefined,
     idolIds: string[],
-    idolMetadata = this.getHololiveIdolMetadataMap()
+    idolMetadata: HololiveIdolMetadata
   ): boolean {
     const normalizedText = buildNormalizedHololiveMusicKey(value ?? "");
     if (!normalizedText || idolIds.length === 0) {
@@ -5573,11 +5584,13 @@ export class DatabaseService {
   }
 
   private normalizedTextContainsAlias(normalizedText: string, alias: string): boolean {
-    const escapedAlias = alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return new RegExp(`(?:^|\\s)${escapedAlias}(?:\\s|$)`, "u").test(normalizedText);
+    // buildNormalizedHololiveMusicKey separates words with single ASCII spaces.
+    return ` ${normalizedText} `.includes(` ${alias} `);
   }
 
-  private getHololivePerformerAliasMap(idolMetadata = this.getHololiveIdolMetadataMap()): Map<string, string[]> {
+  // One snapshot per classification pass. Member edits are visible on the next pass.
+  private getHololivePerformers(): HololivePerformers {
+    const idolMetadata = this.getHololiveIdolMetadataMap();
     const buckets = new Map<string, Set<string>>();
     const explicitAliasKeys = new Set<string>();
     const addAlias = (alias: string, idolIds: string[]) => {
@@ -5617,22 +5630,37 @@ export class DatabaseService {
       }
     }
 
-    const aliases = new Map<string, string[]>();
+    const aliasMap = new Map<string, string[]>();
+    const aliasesByFirstWord = new Map<string, string[]>();
     for (const [alias, idolIds] of buckets) {
-      if (idolIds.size === 1 || explicitAliasKeys.has(alias)) {
-        aliases.set(alias, [...idolIds]);
+      if (idolIds.size !== 1 && !explicitAliasKeys.has(alias)) continue;
+      aliasMap.set(alias, [...idolIds]);
+      // Short aliases are exact matches only. Index longer names for scanning credits in titles.
+      if (alias.length >= 3) {
+        const firstWord = alias.split(" ", 1)[0];
+        const matches = aliasesByFirstWord.get(firstWord) ?? [];
+        matches.push(alias);
+        aliasesByFirstWord.set(firstWord, matches);
       }
     }
 
-    return aliases;
+    return { idolMetadata, aliasMap, aliasesByFirstWord };
   }
 
-  private getHololiveIdolMetadataMap(): Map<string, { name: string; sortOrder: number; source: HololiveIdol["source"] }> {
-    return new Map(
-      this.select<{ id: string; display_name: string; sort_order: number; source: HololiveIdol["source"] }>(
-        "SELECT id, display_name, sort_order, source FROM hololive_idols"
-      ).map((row) => [row.id, { name: row.display_name, sortOrder: Number(row.sort_order), source: row.source }])
-    );
+  private getHololiveIdolMetadataMap(): HololiveIdolMetadata {
+    const rows = this.select<{
+      id: string;
+      display_name: string;
+      sort_order: number;
+      source: HololiveIdol["source"];
+      youtube_channel_id: string | null;
+    }>("SELECT id, display_name, sort_order, source, youtube_channel_id FROM hololive_idols");
+    return new Map(rows.map((row) => [row.id, {
+      name: row.display_name,
+      sortOrder: Number(row.sort_order),
+      source: row.source,
+      channelId: row.youtube_channel_id?.trim() || null
+    }]));
   }
 
   private isHololiveMusicParticipantRole(role: string): role is HololiveMusicParticipantRole {
@@ -5641,7 +5669,7 @@ export class DatabaseService {
 
   private normalizeStoredHololiveMusicParticipants(
     participants: Array<{ idolId?: string | null; role?: string | null; channelId?: string | null } | null | undefined>,
-    idolMetadata = this.getHololiveIdolMetadataMap()
+    idolMetadata: HololiveIdolMetadata
   ): StoredHololiveMusicParticipant[] {
     const unique = new Map<string, StoredHololiveMusicParticipant>();
 
@@ -5672,7 +5700,7 @@ export class DatabaseService {
 
   private stringifyHololiveMusicParticipants(
     participants: StoredHololiveMusicParticipant[],
-    idolMetadata = this.getHololiveIdolMetadataMap()
+    idolMetadata: HololiveIdolMetadata
   ): string {
     return JSON.stringify(this.normalizeStoredHololiveMusicParticipants(participants, idolMetadata));
   }
@@ -5680,7 +5708,7 @@ export class DatabaseService {
   private parseStoredHololiveMusicParticipants(
     youtubeVideoId: string,
     value: string | null | undefined,
-    idolMetadata = this.getHololiveIdolMetadataMap()
+    idolMetadata: HololiveIdolMetadata
   ): HololiveMusicParticipant[] {
     let parsed: unknown = [];
     if (value) {
@@ -5714,18 +5742,16 @@ export class DatabaseService {
     }));
   }
 
-  private getParticipantIdolIds(
+  private stringifyParticipantIdolIds(
     participants: StoredHololiveMusicParticipant[],
-    idolMetadata = this.getHololiveIdolMetadataMap()
-  ): string[] {
-    return this.parseJsonStringArray(
-      this.stringifyIdolIdArray(participants.map((participant) => participant.idolId), idolMetadata)
-    );
+    idolMetadata: HololiveIdolMetadata
+  ): string {
+    return this.stringifyIdolIdArray(participants.map((participant) => participant.idolId), idolMetadata);
   }
 
   private getHololiveMusicSourceKindForIdols(
     idolIds: string[],
-    idolMetadata = this.getHololiveIdolMetadataMap()
+    idolMetadata: HololiveIdolMetadata
   ): HololiveMusicSourceKind {
     return idolIds.some((idolId) => idolMetadata.get(idolId)?.source === "custom") ? "user" : "official";
   }
@@ -11569,6 +11595,7 @@ export class DatabaseService {
        WHERE youtube_channel_id IS NOT NULL AND youtube_channel_id != ''`
     );
 
+    const idolMetadata = this.getHololiveIdolMetadataMap();
     for (const idol of idols) {
       if (isExcludedHolodexChannelId(idol.youtube_channel_id)) {
         continue;
@@ -11601,7 +11628,7 @@ export class DatabaseService {
       ) {
         this.upsertHolodexChannels([channel], timestamp);
       }
-      this.mergeHololiveChannelIdolIds(channel.id, "main", [idol.id], timestamp);
+      this.mergeHololiveChannelIdolIds(channel.id, "main", [idol.id], idolMetadata, timestamp);
     }
   }
 
@@ -11665,6 +11692,7 @@ export class DatabaseService {
   ): void {
     const channelContext = this.getHololiveChannelContext();
     const { mainChannelToIdols, groupChannelIds } = channelContext;
+    const idolMetadata = this.getHololiveIdolMetadataMap();
 
     for (const detail of Object.values(detailsById)) {
       if (
@@ -11682,7 +11710,7 @@ export class DatabaseService {
 
       const idolIds = mainChannelToIdols.get(detail.originalChannelId) ?? [];
       if (idolIds.length > 0) {
-        this.mergeHololiveChannelIdolIds(detail.channelId, "topic", idolIds, timestamp);
+        this.mergeHololiveChannelIdolIds(detail.channelId, "topic", idolIds, idolMetadata, timestamp);
       } else if (groupChannelIds.has(detail.originalChannelId)) {
         this.markHololiveChannelAsTopic(detail.channelId, timestamp);
       }
@@ -11716,6 +11744,7 @@ export class DatabaseService {
     channelId: string,
     linkType: "main" | "topic",
     idolIds: string[],
+    idolMetadata: HololiveIdolMetadata,
     timestamp = new Date().toISOString()
   ): void {
     if (!channelId || isExcludedHolodexChannelId(channelId) || idolIds.length === 0) {
@@ -11754,9 +11783,9 @@ export class DatabaseService {
     const normalizedTopicIdolIds = this.unionIdolIds(topicIdolIds);
     const linkedIdolIds = this.unionIdolIds(normalizedMainIdolIds, normalizedTopicIdolIds);
     const kind = this.getMergedHololiveChannelKind(row.org, normalizedMainIdolIds, normalizedTopicIdolIds, row.kind);
-    const mainIdolIdsJson = this.stringifyIdolIdArray(normalizedMainIdolIds);
-    const topicIdolIdsJson = this.stringifyIdolIdArray(normalizedTopicIdolIds);
-    const linkedIdolIdsJson = this.stringifyIdolIdArray(linkedIdolIds);
+    const mainIdolIdsJson = this.stringifyIdolIdArray(normalizedMainIdolIds, idolMetadata);
+    const topicIdolIdsJson = this.stringifyIdolIdArray(normalizedTopicIdolIds, idolMetadata);
+    const linkedIdolIdsJson = this.stringifyIdolIdArray(linkedIdolIds, idolMetadata);
 
     if (
       row.kind === kind &&
@@ -11803,6 +11832,7 @@ export class DatabaseService {
   }
 
   private classifyHolodexGroupChannels(timestamp = new Date().toISOString()): void {
+    const idolMetadata = this.getHololiveIdolMetadataMap();
     const rows = this.select<{
       id: string;
       org: string | null;
@@ -11831,9 +11861,9 @@ export class DatabaseService {
          WHERE id = ?`,
         [
           kind,
-          this.stringifyIdolIdArray(mainIdolIds),
-          this.stringifyIdolIdArray(topicIdolIds),
-          this.stringifyIdolIdArray(linkedIdolIds),
+          this.stringifyIdolIdArray(mainIdolIds, idolMetadata),
+          this.stringifyIdolIdArray(topicIdolIds, idolMetadata),
+          this.stringifyIdolIdArray(linkedIdolIds, idolMetadata),
           timestamp,
           row.id
         ]
@@ -11844,7 +11874,8 @@ export class DatabaseService {
   private shouldImportHolodexMusicRow(
     row: HolodexCatalogRow,
     detail: HolodexVideoDetail | undefined,
-    channelContext: HololiveChannelContext
+    channelContext: HololiveChannelContext,
+    idolMetadata: HololiveIdolMetadata
   ): boolean {
     if (!detail) {
       return false;
@@ -11860,7 +11891,7 @@ export class DatabaseService {
       return false;
     }
 
-    if (this.shouldRejectExternalOriginalSourceRow(row, detail, channelContext)) {
+    if (this.shouldRejectExternalOriginalSourceRow(row, detail, channelContext, idolMetadata)) {
       return false;
     }
 
@@ -11875,7 +11906,7 @@ export class DatabaseService {
     row: HolodexCatalogRow,
     detail: HolodexVideoDetail,
     channelContext: HololiveChannelContext,
-    idolMetadata = this.getHololiveIdolMetadataMap()
+    idolMetadata: HololiveIdolMetadata
   ): boolean {
     const externalOriginalChannelId = detail.originalChannelId?.trim() ?? "";
     if (
@@ -12154,11 +12185,11 @@ export class DatabaseService {
     detail: HolodexVideoDetail,
     channelContext: HololiveChannelContext,
     topicId: HololiveMusicTopic,
-    metadata: { title?: string | null; songName?: string | null; channelName?: string | null } = {},
-    idolMetadata = this.getHololiveIdolMetadataMap()
-  ): Array<Omit<HololiveMusicParticipant, "youtubeVideoId" | "idolName">> {
-    const participants = new Map<string, Omit<HololiveMusicParticipant, "youtubeVideoId" | "idolName">>();
-    const idolChannels = this.getHololiveIdolChannelMap();
+    metadata: { title?: string | null; songName?: string | null; channelName?: string | null },
+    performers: HololivePerformers
+  ): StoredHololiveMusicParticipant[] {
+    const { idolMetadata } = performers;
+    const participants = new Map<string, StoredHololiveMusicParticipant>();
     const referenceText = [metadata.title, metadata.songName, ...detail.songNames]
       .map((value) => value?.trim() ?? "")
       .filter(Boolean)
@@ -12187,7 +12218,7 @@ export class DatabaseService {
         if (hasParticipantId(idolId)) {
           continue;
         }
-        const resolvedChannelId = channelId ?? idolChannels.get(idolId)?.channelId ?? null;
+        const resolvedChannelId = channelId ?? idolMetadata.get(idolId)?.channelId ?? null;
         participants.set(`${idolId}:${role}`, {
           idolId,
           role,
@@ -12235,14 +12266,14 @@ export class DatabaseService {
     }
 
     if (detail.providedToYoutube) {
-      addFeatured(this.inferHololiveTopicCreditIdolIds(detail.description, idolMetadata), "collab", null);
+      addFeatured(this.inferHololiveTopicCreditIdolIds(detail.description, performers), "collab", null);
     }
 
     const inferredDescriptionIdolIds = this.inferHololiveDescriptionPerformerCreditIdolIds(
       detail,
       channelContext,
       metadata.channelName,
-      idolMetadata
+      performers
     );
     if (inferredDescriptionIdolIds.length > 0) {
       addFeatured(inferredDescriptionIdolIds, "collab", null);
@@ -12253,9 +12284,9 @@ export class DatabaseService {
         ? []
         : this.normalizeIdolIdArray(
             [
-              ...this.inferHololivePerformerIdolsFromText(metadata.songName, idolMetadata),
-              ...this.inferHololivePerformerIdolsFromText(metadata.title, idolMetadata),
-              ...detail.songNames.flatMap((songName) => this.inferHololivePerformerIdolsFromText(songName, idolMetadata))
+              ...this.inferHololivePerformerIdolsFromText(metadata.songName, performers),
+              ...this.inferHololivePerformerIdolsFromText(metadata.title, performers),
+              ...detail.songNames.flatMap((songName) => this.inferHololivePerformerIdolsFromText(songName, performers))
             ],
             idolMetadata
           );
@@ -12268,7 +12299,7 @@ export class DatabaseService {
 
   private inferHololiveUnitAliasIdolIds(
     values: Array<string | null | undefined>,
-    idolMetadata = this.getHololiveIdolMetadataMap()
+    idolMetadata: HololiveIdolMetadata
   ): string[] {
     const normalizedText = values
       .map((value) => buildNormalizedHololiveMusicKey(value ?? ""))
@@ -12290,7 +12321,7 @@ export class DatabaseService {
     detail: HolodexVideoDetail,
     channelContext: HololiveChannelContext,
     channelName: string | null | undefined,
-    idolMetadata = this.getHololiveIdolMetadataMap()
+    { idolMetadata, aliasMap }: HololivePerformers
   ): string[] {
     const lines = (detail.description ?? "")
       .split(/\r?\n/u)
@@ -12315,7 +12346,6 @@ export class DatabaseService {
       return [];
     }
 
-    const aliasMap = this.getHololivePerformerAliasMap(idolMetadata);
     const aliasesByIdol = new Map<string, Set<string>>();
     const addAliases = (idolIds: string[] | undefined, values: Array<string | null | undefined>) => {
       for (const idolId of idolIds ?? []) {
@@ -12386,9 +12416,8 @@ export class DatabaseService {
 
   private inferHololiveTopicCreditIdolIds(
     description: string | null | undefined,
-    idolMetadata = this.getHololiveIdolMetadataMap()
+    { idolMetadata, aliasMap }: HololivePerformers
   ): string[] {
-    const aliasMap = this.getHololivePerformerAliasMap(idolMetadata);
     const inferredIds: string[] = [];
     let foundArtist = false;
 
@@ -12430,7 +12459,7 @@ export class DatabaseService {
     mention: HolodexMentionedChannel,
     idolIds: string[],
     value: string | null | undefined,
-    idolMetadata = this.getHololiveIdolMetadataMap()
+    idolMetadata: HololiveIdolMetadata
   ): boolean {
     const normalizedText = buildNormalizedHololiveMusicKey(value ?? "");
     if (!normalizedText || idolIds.length === 0) {
@@ -12466,7 +12495,8 @@ export class DatabaseService {
     providedToYoutube: boolean | number;
     participants: StoredHololiveMusicParticipant[];
     fallbackIdolId?: string | null;
-  }, channelContext: HololiveChannelContext, idolMetadata = this.getHololiveIdolMetadataMap()): HololiveMusicClassification {
+  }, channelContext: HololiveChannelContext, performers: HololivePerformers): HololiveMusicClassification {
+    const { idolMetadata } = performers;
     const songName = input.songName?.trim() || extractHololiveBroadcastSongTitle(input.title, input.description);
     const canonicalSongKey = songName
       ? buildHololiveMusicSongKey({ songName, title: input.title })
@@ -12487,7 +12517,7 @@ export class DatabaseService {
             channelId: input.channelId,
             effectiveOwnerChannelId
           },
-          idolMetadata
+          performers
         )
       : [];
     const rawOwnedIdolIds = input.participants
@@ -12770,10 +12800,11 @@ export class DatabaseService {
     rows: HolodexCatalogRow[],
     detailsById: Record<string, HolodexVideoDetail>,
     channelContext: HololiveChannelContext,
+    performers: HololivePerformers,
     runId: string
   ): void {
     const now = new Date().toISOString();
-    const idolMetadata = this.getHololiveIdolMetadataMap();
+    const { idolMetadata } = performers;
     const excludedVideoIds = this.getHololiveMusicExclusionSet();
 
     for (const row of rows) {
@@ -12797,10 +12828,10 @@ export class DatabaseService {
         title: row.title,
         songName,
         channelName: row.channelName
-      }, idolMetadata);
+      }, performers);
       const participantTags = participants.map((participant) => participant.idolId);
       const participantsJson = this.stringifyHololiveMusicParticipants(participants, idolMetadata);
-      const participantIdolIdsJson = this.stringifyIdolIdArray(this.getParticipantIdolIds(participants, idolMetadata), idolMetadata);
+      const participantIdolIdsJson = this.stringifyParticipantIdolIds(participants, idolMetadata);
       const classification = this.buildHololiveMusicClassification(
         {
           youtubeVideoId: row.youtubeVideoId,
@@ -12817,7 +12848,7 @@ export class DatabaseService {
           fallbackIdolId: idolId
         },
         channelContext,
-        idolMetadata
+        performers
       );
       this.preserveHololiveMusicRecordingMarker(row.youtubeVideoId, row.topicId, classification.canonicalPerformanceKey);
       const sourceKind = this.getHololiveMusicSourceKindForIdols(
@@ -13822,20 +13853,6 @@ export class DatabaseService {
     return date.toISOString();
   }
 
-  private getHololiveIdolChannelMap(): Map<string, { channelId: string | null; channelName: string }> {
-    return new Map(
-      this.select<{ id: string; display_name: string; youtube_channel_id: string | null }>(
-        "SELECT id, display_name, youtube_channel_id FROM hololive_idols"
-      ).map((row) => [
-        row.id,
-        {
-          channelId: row.youtube_channel_id?.trim() || null,
-          channelName: row.display_name
-        }
-      ])
-    );
-  }
-
   private listHololiveTierBoardSummaries(): HololiveTierBoardSummary[] {
     const totalCount = Number(
       this.select<{ count: number }>("SELECT COUNT(*) AS count FROM hololive_idols")[0]?.count ?? 0
@@ -13965,6 +13982,7 @@ export class DatabaseService {
     }
 
     const kind = this.getMergedHololiveChannelKind(row.org, mainIdolIds, topicIdolIds, row.kind);
+    const idolMetadata = this.getHololiveIdolMetadataMap();
     this.run(
       `UPDATE hololive_channels
        SET kind = ?,
@@ -13975,9 +13993,9 @@ export class DatabaseService {
        WHERE id = ?`,
       [
         kind,
-        this.stringifyIdolIdArray(mainIdolIds),
-        this.stringifyIdolIdArray(topicIdolIds),
-        this.stringifyIdolIdArray(linkedIdolIds),
+        this.stringifyIdolIdArray(mainIdolIds, idolMetadata),
+        this.stringifyIdolIdArray(topicIdolIds, idolMetadata),
+        this.stringifyIdolIdArray(linkedIdolIds, idolMetadata),
         timestamp,
         id
       ]
@@ -14163,8 +14181,8 @@ export class DatabaseService {
             row.song_name || null,
             row.original_channel_id || null,
             row.provided_to_youtube ? 1 : 0,
-            this.stringifyHololiveMusicParticipants(mergedParticipants),
-            this.stringifyIdolIdArray(this.getParticipantIdolIds(mergedParticipants)),
+            this.stringifyHololiveMusicParticipants(mergedParticipants, idolMetadata),
+            this.stringifyParticipantIdolIds(mergedParticipants, idolMetadata),
             row.canonical_song_key || "",
             row.canonical_performance_key || "",
             row.owned_idol_ids_json || "[]",
@@ -14308,6 +14326,7 @@ export class DatabaseService {
         )`
       );
 
+      const idolMetadata = this.getHololiveIdolMetadataMap();
       for (const row of rowsById.values()) {
         const mainIdolIds = this.parseJsonStringArray(row.main_idol_ids_json);
         const topicIdolIds = this.parseJsonStringArray(row.topic_idol_ids_json);
@@ -14339,9 +14358,9 @@ export class DatabaseService {
             row.published_at || null,
             row.inactive ? 1 : 0,
             kind,
-            this.stringifyIdolIdArray(mainIdolIds),
-            this.stringifyIdolIdArray(topicIdolIds),
-            this.stringifyIdolIdArray(linkedIdolIds),
+            this.stringifyIdolIdArray(mainIdolIds, idolMetadata),
+            this.stringifyIdolIdArray(topicIdolIds, idolMetadata),
+            this.stringifyIdolIdArray(linkedIdolIds, idolMetadata),
             row.updated_at || now
           ]
         );
@@ -14502,7 +14521,7 @@ export class DatabaseService {
           row.participants_json,
           idolMetadata
         ).map(({ idolId, role, channelId }) => ({ idolId, role, channelId }));
-        const participantsJson = this.stringifyHololiveMusicParticipants(participants);
+        const participantsJson = this.stringifyHololiveMusicParticipants(participants, idolMetadata);
         if (participantsJson !== (row.participants_json || "[]")) {
           this.run(
             `UPDATE hololive_music_videos
@@ -14510,7 +14529,7 @@ export class DatabaseService {
              WHERE youtube_video_id = ?`,
             [
               participantsJson,
-              this.stringifyIdolIdArray(this.getParticipantIdolIds(participants)),
+              this.stringifyParticipantIdolIds(participants, idolMetadata),
               row.youtube_video_id
             ]
           );
@@ -14572,7 +14591,8 @@ export class DatabaseService {
     }
 
     const channelContext = this.getHololiveChannelContext();
-    const idolMetadata = this.getHololiveIdolMetadataMap();
+    const performers = this.getHololivePerformers();
+    const { idolMetadata } = performers;
     const updateClassifications = () => {
       for (const row of rows) {
         const detail: HolodexVideoDetail = {
@@ -14597,7 +14617,7 @@ export class DatabaseService {
             songName: row.song_name,
             channelName: row.channel_name
           },
-          idolMetadata
+          performers
         );
         const classification = this.buildHololiveMusicClassification(
           {
@@ -14615,10 +14635,10 @@ export class DatabaseService {
             fallbackIdolId: row.idol_id
           },
           channelContext,
-          idolMetadata
+          performers
         );
         const participantsJson = this.stringifyHololiveMusicParticipants(participants, idolMetadata);
-        const participantIdolIdsJson = this.stringifyIdolIdArray(this.getParticipantIdolIds(participants, idolMetadata), idolMetadata);
+        const participantIdolIdsJson = this.stringifyParticipantIdolIds(participants, idolMetadata);
         const ownedIdolIdsJson = JSON.stringify(classification.ownedIdolIds);
         const featuredIdolIdsJson = JSON.stringify(classification.featuredIdolIds);
 

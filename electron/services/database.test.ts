@@ -4207,6 +4207,44 @@ describe("DatabaseService", () => {
     expect(suiseiFeaturedItems.some((item) => item.id === "saikai-feature")).toBe(true);
   });
 
+  it("matches whole performer names within credits and refreshes them after a custom talent edit", async () => {
+    const database = await createTempDatabase();
+    const channelId = "UCP0BspO_AMEe3aQqqpo89Dg";
+    const rows = ["Dawn / guest Yu\u3000Li sings", "Dusk / guest Yu Lily sings"].map((title, index) => ({
+      youtubeVideoId: `credit-test-${index}`,
+      youtubeUrl: `https://www.youtube.com/watch?v=credit-test-${index}`,
+      title,
+      status: "past" as const,
+      topicId: "Music_Cover" as const,
+      channelId,
+      channelName: "Moona Hoshinova",
+      publishedAt: "2025-01-01T00:00:00Z"
+    }));
+    database.importHolodexMusicArtifacts({
+      rows,
+      detailCache: Object.fromEntries(rows.map(({ youtubeVideoId, title }) => [
+        youtubeVideoId, normalizeVideoDetail(youtubeVideoId, {
+          youtubeVideoId, channelId, duration: 180, songNames: [title.split(" / ")[0]], relationshipsLoaded: true
+        })
+      ])),
+      duplicateRemovals: []
+    }, "live");
+    const credits = () => rows.map(({ youtubeVideoId }) =>
+      database.listHololiveMusicRows({ youtubeVideoIds: [youtubeVideoId] })[0].featuredIdolIds
+    );
+    expect(credits()).toEqual([[], []]);
+
+    const custom = {
+      channelId: "UCdQYcUyffHZoz0KOwuiG0lQ", displayName: "Yu Li", slug: "yu-li",
+      branch: "Independents", generation: "Custom", officialUrl: "", iconUrl: "",
+      profileImageUrl: "", youtubeChannelUrl: "https://www.youtube.com/channel/UCdQYcUyffHZoz0KOwuiG0lQ"
+    };
+    const { idol } = database.upsertHololiveCustomTalent(custom);
+    expect(credits()).toEqual([[idol.id], []]);
+    database.upsertHololiveCustomTalent({ ...custom, displayName: "Yu Lily" });
+    expect(credits()).toEqual([[], [idol.id]]);
+  });
+
   it("repairs stale featured talent metadata during database startup backfill", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "holoshelf-db-feature-backfill-"));
     const databasePath = path.join(dir, "test.sqlite");
