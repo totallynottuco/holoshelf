@@ -1,0 +1,32 @@
+name: Database tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/database-tests.yml"
+      - "electron/services/database*.ts"
+      - "src/modules/hololive/music/**"
+      - "resources/seed/holoshelf-template.sqlite"
+      - "vitest.config.ts"
+      - "package-lock.json"
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows unit tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test -- --reporter=verbose
