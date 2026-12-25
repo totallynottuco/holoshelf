@@ -106,6 +106,10 @@ export class YouTubeVideoNotReadyError extends Error {
   }
 }
 
+export function regionBlockReason(region: string) {
+  return `YouTube does not currently allow playback in ${region}.`;
+}
+
 export function classifyYouTubeVideoAvailability(
   item: YouTubeVideosApiItem | undefined,
   regionCode?: string | null
@@ -139,7 +143,7 @@ export function classifyYouTubeVideoAvailability(
   }
   const region = regionCode?.trim().toUpperCase();
   if (region && (blocked.has(region) || (restriction?.allowed !== undefined && !allowed.has(region)))) {
-    return deferred(`YouTube does not currently allow playback in ${region}.`);
+    return deferred(regionBlockReason(region));
   }
   const broadcast = item.snippet.liveBroadcastContent?.trim().toLowerCase();
   const liveDetails = item.liveStreamingDetails;

@@ -157,7 +157,7 @@ import {
 import { catalogPresentationMatches } from "./catalogSongPresentations";
 import { EXCLUDED_HOLODEX_CHANNEL_IDS, isExcludedHolodexChannelId } from "../../src/modules/hololive/music/types";
 import { normalizeTags } from "../../src/shared/blocklist";
-import { parseYouTubeVideoId } from "./youtubeVideoStatsService";
+import { parseYouTubeVideoId, regionBlockReason } from "./youtubeVideoStatsService";
 import {
   DEFAULT_HOLOLIVE_BOARD_NAME,
   DEFAULT_HOLOLIVE_TIERS,
@@ -2179,13 +2179,22 @@ export class DatabaseService {
            ) ${deferredIds.length ? `OR v.youtube_video_id IN (${deferredIds.map(() => "?").join(", ")})` : ""})`,
         [HOLOLIVE_MUSIC_AVAILABILITY_DEFERRED_PREFIX, ...deferredIds]
       ).map((row) => row.youtube_video_id);
+      const reasons = new Map(options.deferredVideos?.map(entry => [entry.youtubeVideoId, entry.reason]));
+      const regionalOnly: string[] = [];
       for (const id of preservedDeferredIds) {
+        if (this.holdRegionalRecording(id, reasons.get(id))) {
+          regionalOnly.push(id);
+          continue;
+        }
         this.deferHololiveMusicVideo({ youtubeVideoId: id, createBackup: false });
         // A freshly checked source candidate may already be inactive from an earlier catalog snapshot.
         this.persistSettingValue(`${HOLOLIVE_MUSIC_AVAILABILITY_DEFERRED_PREFIX}${id}`, "1");
       }
       if (options.replaceExisting) {
         this.clearHolodexMusicData(preservedDeferredIds);
+        for (const id of regionalOnly) {
+          this.run("UPDATE hololive_music_videos SET official_catalog_active=1 WHERE youtube_video_id=?", [id]);
+        }
       }
       this.deleteExcludedHolodexChannelData();
       this.seedHololiveMainChannels(startedAt);
@@ -3060,6 +3069,21 @@ export class DatabaseService {
     };
   }
 
+  // A manual stats/metadata refresh must not turn the local display filter
+  // into an inactive catalog row that needs another import to recover.
+  private holdRegionalRecording(id: string, reason?: string | null): boolean {
+    if (!this.playbackRegion || reason !== regionBlockReason(this.playbackRegion)) return false;
+    const eligible = this.select(`SELECT 1 FROM hololive_music_videos v
+      WHERE v.youtube_video_id=? AND v.official_catalog_active=1 AND v.source_kind='official'
+        AND NOT EXISTS (SELECT 1 FROM hololive_music_exclusions e WHERE e.youtube_video_id=v.youtube_video_id)`, [id]);
+    if (!eligible.length) return false;
+    this.run(`INSERT INTO hololive_music_regions (youtube_video_id, blocked, checked_at) VALUES(?,?,?)
+      ON CONFLICT(youtube_video_id) DO UPDATE SET checked_at=excluded.checked_at,
+        blocked=CASE WHEN instr(blocked,excluded.blocked)>0 THEN blocked ELSE blocked || excluded.blocked END`,
+    [id, " " + this.playbackRegion + " ", new Date().toISOString()]);
+    return true;
+  }
+
   deferHololiveMusicVideo(input: {
     youtubeVideoId: string;
     reason?: string | null;
@@ -3069,6 +3093,7 @@ export class DatabaseService {
     if (!youtubeVideoId) {
       throw new Error("A YouTube video ID is required");
     }
+    if (this.holdRegionalRecording(youtubeVideoId, input.reason)) return true;
     const row = this.select<{ official_catalog_active: number }>(
       "SELECT official_catalog_active FROM hololive_music_videos WHERE youtube_video_id = ?",
       [youtubeVideoId]
@@ -4173,6 +4198,16 @@ export class DatabaseService {
       )
     );
     let state = this.ensureHololiveMusicPlayerState();
+
+    // A regional hold can expire during this session. Do not erase the saved
+    // selection merely because this read cannot resolve the track right now.
+    if (state.currentYoutubeVideoId && this.playbackRegion && this.select(
+      `SELECT 1 FROM hololive_music_videos v WHERE v.youtube_video_id=? AND NOT ${this.regionVisibleSql}`,
+      [state.currentYoutubeVideoId]
+    ).length) {
+      state = { ...state, playbackSourceType: "library", currentYoutubeVideoId: null, currentQueueItemId: null,
+        currentPlaylistId: null, currentPlaylistItemId: null };
+    }
 
     if (state.playbackSourceType === "queue" && state.currentQueueItemId) {
       const currentQueueItem = queue.find((item) => item.id === state.currentQueueItemId);

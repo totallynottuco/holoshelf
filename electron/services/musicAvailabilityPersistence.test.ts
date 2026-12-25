@@ -1,8 +1,10 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseService } from "./database";
+import { RegionalPlayback, confirmsRegionalPlayback } from "./regionalPlayback";
+import { blockedCountries, YouTubeVideoStatsService } from "./youtubeVideoStatsService";
 import { normalizeVideoDetail } from "../../src/modules/hololive/music/cleanup";
 
 const directories: string[] = [];
@@ -61,6 +63,107 @@ function personalRecords(database: DatabaseService): unknown {
     tracked: database.select("SELECT * FROM tracked_entries ORDER BY id")
   };
 }
+
+describe("regional playback", () => {
+  const now = Date.parse("2026-12-25T01:00:00Z");
+  async function setup() {
+    const { database: db } = await createDatabase();
+    addSong(db);
+    addSong(db, alternateId, "Soon");
+    const playlist = addPersonalReferences(db);
+    db.run("UPDATE hololive_music_videos SET source_kind='official',published_at='2026-12-24',status=CASE WHEN youtube_video_id=? THEN 'upcoming' ELSE 'past' END", [alternateId]);
+    db.upsertHololiveMusicVideoStats([sourceId, alternateId].map(youtubeVideoId =>
+      ({youtubeVideoId, fetchedAt: "2026-12-24", viewCount: 1234, blockedCountries: ["US", "CA"]})));
+    const api = new YouTubeVideoStatsService(db, {apiKey: "fixture"});
+    const notify = vi.fn();
+    return {db, playlist, api, notify};
+  }
+  const page = (status = "OK", id = sourceId, regions = ["US"]) => "var ytInitialPlayerResponse = " +
+    JSON.stringify({ videoDetails: {videoId: id}, playabilityStatus: {status, playableInEmbed: true},
+      microformat: {playerMicroformatRenderer: {availableCountries: regions}} }) + ";</script>";
+  it("retains the regional audience even for huge allow-lists and ignores ambiguous page responses", () => {
+    expect(blockedCountries({contentDetails:{regionRestriction:{allowed:["ID","JP"]}}})).toContain("US");
+    expect(blockedCountries({contentDetails:{regionRestriction:{blocked:["us"]}}})).toEqual(["US"]);
+    for (const html of ["captcha", page("UNPLAYABLE"), page("OK", alternateId), page("OK", sourceId, ["JP"])]) {
+      expect(confirmsRegionalPlayback(html, sourceId, "US")).toBe(false);
+    }
+  });
+  it("filters the library, counts, favorites and lineup locally while retaining a premiere and restoring without keys", async () => {
+    const {db, playlist, api, notify} = await setup();
+    const records = personalRecords(db);
+    const fetcher = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(
+      new Response(page(), { headers: { "Content-Type": "text/html" } }));
+    const service = new RegionalPlayback(db, api, () => "US", notify, fetcher);
+    service.wake();
+    try {
+      expect(db.listHololiveMusicLibrary({}).total).toBe(1);
+      expect(db.listHololiveMusicLibrary({marker: "favorite"}).total).toBe(0);
+      expect(db.listHololiveMusicLineup({}).map(v => v.youtubeVideoId)).toEqual([alternateId]);
+      expect(db.listHololiveMusicRows({youtubeVideoIds:[sourceId]})).toEqual([]);
+      expect(db.getHololiveMusicPlayerData().playlists.find(p => p.id === playlist)!.items[0].available).toBe(false);
+      await service.check(now);
+      await service.check(now + 60_000);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(db.listHololiveMusicLibrary({}).total).toBe(1);
+      await service.check(now + 300_000);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(db.listHololiveMusicLibrary({}).total).toBe(2);
+      expect(db.getHololiveMusicPlayerData().playlists.find(p => p.id === playlist)!.items[0].available).toBe(true);
+      expect(db.getHololiveMusicPlayerData().currentItem?.youtubeVideoId).toBe(sourceId);
+      expect(db.listHololiveMusicLibrary({marker:"favorite"}).total).toBe(1);
+      expect(personalRecords(db)).toEqual(records);
+      expect(db.select("SELECT * FROM hololive_music_exclusions")).toEqual([]);
+      db.setPlaybackRegion("CA");
+      expect(db.listHololiveMusicLibrary({}).total).toBe(1);
+      db.setPlaybackRegion("ID");
+      expect(db.listHololiveMusicLibrary({}).total).toBe(2);
+    } finally { service.stop(); }
+  });
+  it("preserves regional holds across a manual stats refresh and retries only verified legacy holds", async () => {
+    const {db, api, notify} = await setup();
+    db.setSetting("sources.youtubeApiKey", "test");
+    const check = vi.spyOn(api, "checkAvailability").mockResolvedValue({checkedAt:"2026-12-25", requestedVideos:1,
+      availableVideoIds:[sourceId], stats:[], unavailableVideos:[], deferredVideos:[]});
+    const service = new RegionalPlayback(db, api, () => "US", notify);
+    service.wake();
+    try {
+      db.deferHololiveMusicVideo({youtubeVideoId:sourceId,reason:"YouTube does not currently allow playback in US."});
+      expect(db.select("SELECT official_catalog_active FROM hololive_music_videos WHERE youtube_video_id=?", [sourceId]))
+        .toEqual([{official_catalog_active:1}]);
+      db.deferHololiveMusicVideo({youtubeVideoId:sourceId});
+      await service.check(now);
+      expect(check).not.toHaveBeenCalled();
+      db.run(`INSERT INTO hololive_music_duplicate_removals(removed_youtube_video_id,removed_title,reason,updated_at)
+        VALUES(?, 'Song', 'catalog_entry_verified','2026-12-24')`, [sourceId]);
+      await service.check(now);
+      expect(db.listHololiveMusicRows({youtubeVideoIds:[sourceId]})).toHaveLength(1);
+      expect(notify).toHaveBeenCalledTimes(1);
+    } finally { service.stop(); }
+  });
+  it("does not let an in-flight check override a newer catalog or manual exclusions", async () => {
+    const {db, api, notify} = await setup();
+    db.setSetting("sources.youtubeRegionCode", "us");
+    db.setSetting("sources.youtubeApiKey", "test");
+    const check = vi.spyOn(api, "checkAvailability").mockResolvedValue({checkedAt:"2026-12-25", requestedVideos:1,
+      availableVideoIds:[sourceId], stats:[], unavailableVideos:[], deferredVideos:[]});
+    const service = new RegionalPlayback(db, api, () => "JP", notify);
+    service.wake();
+    try {
+      const checking = service.check(now);
+      db.run("UPDATE hololive_music_regions SET checked_at='2026-12-25'");
+      await checking;
+      expect(check).toHaveBeenCalledWith({youtubeVideoIds:[sourceId], regionCode:"US"});
+      expect(db.listHololiveMusicLibrary({}).total).toBe(1);
+      const next = service.check(now + 300_000);
+      db.run("INSERT INTO hololive_music_exclusions(youtube_video_id, created_at) VALUES(?,?)",[sourceId,"2026-12-25"]);
+      await next;
+      expect(notify).not.toHaveBeenCalled();
+      expect(db.select("SELECT * FROM hololive_music_exclusions")).toHaveLength(1);
+      expect(db.select("SELECT blocked FROM hololive_music_regions WHERE youtube_video_id=?", [sourceId])).toEqual([{blocked:" US CA "}]);
+    } finally { service.stop(); }
+  });
+});
 
 describe("independent recordings of the same song", () => {
   it("keeps two hearts, ordering and playback references independent through edits and recovery", async () => {

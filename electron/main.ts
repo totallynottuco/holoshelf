@@ -10,6 +10,7 @@ import { mergeBundledOfficialData } from "./services/officialDataMergeService";
 import { UpdateService } from "./services/updateService";
 import { YouTubeVideoStatsService } from "./services/youtubeVideoStatsService";
 import { CatalogUpdateService } from "./services/catalogUpdateService";
+import { RegionalPlayback } from "./services/regionalPlayback";
 import { createSourceAdapters, trackerModules } from "../src/modules/registry";
 import { installIpcHandlers } from "./ipcHandlers";
 
@@ -381,13 +382,21 @@ async function createMainWindow(): Promise<void> {
   const fetchScheduler = new FetchScheduler(database, createSourceAdapters());
   const holodexMusicService = new HolodexMusicService(database);
   const youtubeVideoStatsService = new YouTubeVideoStatsService(database);
+  const notifyCatalog = (version: string) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("catalog:updated", {version});
+  };
+  const regionalPlayback = new RegionalPlayback(database, youtubeVideoStatsService, () => app.getLocaleCountryCode(),
+    () => notifyCatalog(database.getSettings()["hololive.officialDataVersion"] ?? ""));
   const catalogUpdateService = new CatalogUpdateService({
     database, paths, appVersion: app.getVersion(), log: writeAppLog,
     onApplied(version) {
-      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("catalog:updated", {version});
+      regionalPlayback.wake();
+      notifyCatalog(version);
     }
   });
   mainWindow.on("closed", () => catalogUpdateService.stop());
+  mainWindow.once("closed", () => regionalPlayback.stop());
+  app.once("before-quit", () => regionalPlayback.stop());
   app.once("before-quit", () => catalogUpdateService.stop());
   const updateService = new UpdateService({
     isPackaged: app.isPackaged,
@@ -416,6 +425,7 @@ async function createMainWindow(): Promise<void> {
     holodexMusicService,
     youtubeVideoStatsService,
     catalogUpdateService,
+    regionalPlayback,
     updateService,
     restartApp() {
       app.relaunch();
@@ -436,13 +446,15 @@ async function createMainWindow(): Promise<void> {
       writeAppLog(`[official-data] merge failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
     });
     writeAppLog(`[startup] official data ready in ${Date.now() - mergeStartedAt}ms`);
+    regionalPlayback.wake();
     await mainWindow.loadURL("app://holoshelf/index.html");
     void updateService.checkForUpdates();
-    const resumeCatalog = () => catalogUpdateService.wake();
+    const resumeCatalog = () => { regionalPlayback.wake(); catalogUpdateService.wake(); };
     powerMonitor.on("resume", resumeCatalog);
     mainWindow.once("closed", () => powerMonitor.off("resume", resumeCatalog));
     catalogUpdateService.start();
   } else {
+    regionalPlayback.wake();
     await mainWindow.loadURL("http://127.0.0.1:5173");
   }
   writeAppLog(`[startup] renderer ready in ${Date.now() - startupStartedAt}ms`);

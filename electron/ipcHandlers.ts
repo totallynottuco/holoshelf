@@ -500,6 +500,7 @@ export interface IpcContext {
   youtubeVideoStatsService: YouTubeVideoStatsService;
   updateService: UpdateService;
   catalogUpdateService?: CatalogUpdateService;
+  regionalPlayback?: { wake(): void };
   restartApp: () => void;
 }
 
@@ -637,6 +638,7 @@ export function installIpcHandlers(context: IpcContext): void {
   handle("settings:set", async (_event, payload) => {
     const input = settingSchema.parse(payload);
     const settings = context.database.setSetting(input.key, input.value);
+    if (input.key === "sources.youtubeRegionCode") context.regionalPlayback?.wake();
     if (input.key === "hololive.catalogAutoUpdates" && input.value === "true") context.catalogUpdateService?.wake();
     return settings;
   });
