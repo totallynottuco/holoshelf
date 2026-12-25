@@ -5,7 +5,7 @@ import path from "node:path";
 import { DatabaseService } from "./database";
 import { assertCatalogSongPresentations } from "./catalogSongPresentations";
 import { mergeBundledOfficialData } from "./officialDataMergeService";
-import { normalizeVideoDetail } from "../../src/modules/hololive/music/cleanup";
+import { cleanupCatalogRows, normalizeVideoDetail } from "../../src/modules/hololive/music/cleanup";
 import type { HolodexArtifactBundle } from "../../src/modules/hololive/music/types";
 
 const AUDIO = "CeTdduq4KbI";
@@ -78,6 +78,58 @@ function presentationBundle(): HolodexArtifactBundle {
 }
 
 describe("verified song presentations", () => {
+  it("repairs existing regional Topic copies and sends both directly to the artist video on a silent update", async () => {
+    const jp = "K7vKdOOX794", en = "hBza8qua1Uc", official = "SioBX3EgF1g";
+    const channelId = "UCqm3BQLlJfvkTsX_hvm0UmA";
+    const rows: HolodexArtifactBundle["rows"] = [
+      [jp, "たいくつ♡ロマンティカ"], [en, "Boredom♡Romantica"], [official, "たいくつ♡ロマンティカ feat.ニア・リストン／角巻わため【original】"]
+    ].map(([youtubeVideoId, title]) => ({ youtubeVideoId, title, youtubeUrl: "https://youtu.be/" + youtubeVideoId,
+      channelId, channelName: "Watame Ch.", topicId: "Original_Song", status: "past", publishedAt: "2026-12-23T10:00:00Z" }));
+    const detailCache = Object.fromEntries(rows.map(({ youtubeVideoId: id, title }) => [id, normalizeVideoDetail(id, {
+      channelId, duration: 185, providedToYoutube: id !== official, originalChannelId: id === official ? "" : "UCX2NCyh8ipCoydn1iKWyM_Q",
+      songNames: id === official ? [] : [title], relationshipsLoaded: true,
+      description: id === official ? "3.たいくつ♡ロマンティカ feat.ニア・リストン" : [
+        "Provided to YouTube by Label", title + " · Tsunomaki Watame · Nia Liston(CAST.Honoka Inoue)",
+        id === jp ? "リスポーン!!" : "RESPAWN!!", "Released on: 2026-12-23", "Composer, Arranger: Writer", "Lyricist: Poet"
+      ].join("\n\n")
+    })]));
+    const input = { rows, detailCache, duplicateRemovals: [] };
+    const { db: client, file } = await database();
+    client.importHolodexMusicArtifacts(input);
+    expect(ids(client)).toEqual([jp, en, official].sort());
+    expect(() => assertCatalogSongPresentations(client)).toThrow(/2 overlapping/);
+    expect(client.repairVerifiedHololiveMusicAudioMirrors([jp, en])).toBe(0);
+    const playlist = savePersonalReferences(client, en);
+    track(client, jp, "Keep my rating", 8);
+
+    const { db: seed, file: seedFile } = await database(true);
+    seed.importHolodexMusicArtifacts(input);
+    expect(seed.repairVerifiedHololiveMusicAudioMirrors([jp, en, official])).toBe(2);
+    expect(seed.repairVerifiedHololiveMusicAudioMirrors([jp, en, official])).toBe(0);
+    const cleaned = cleanupCatalogRows(rows, {}, detailCache);
+    expect(cleaned.rows.map(row => row.youtubeVideoId)).toEqual([official]);
+    expect(cleaned.duplicateRemovals.map(row => row.keptYoutubeVideoId)).toEqual([official, official]);
+    seed.importHolodexMusicArtifacts({ ...cleaned, detailCache }, "live", { verifiedVideoIds: [jp, en, official] });
+    expect(ids(seed)).toEqual([official]);
+    expect(() => assertCatalogSongPresentations(seed)).not.toThrow();
+    const seedDirectory = path.dirname(seedFile);
+    fs.copyFileSync(seedFile, path.join(seedDirectory, "holoshelf-template.sqlite"));
+    fs.writeFileSync(path.join(seedDirectory, "official-data.json"), JSON.stringify({ schema: 1, version: "2026.12.25.topic-test" }));
+    const update = () => mergeBundledOfficialData({ database: client, isPackaged: true,
+      paths: { dataDirectory: path.dirname(file), hololiveImageDirectory: path.join(path.dirname(file), "images"), seedDirectory } });
+    expect((await update()).status).toBe("merged");
+    expect((await update()).status).not.toBe("merged");
+    expect(ids(client)).toEqual([official]);
+    expect(client.select("SELECT youtube_video_id FROM hololive_music_playlist_items WHERE playlist_id=?", [playlist])).toEqual([{ youtube_video_id: official }]);
+    expect(client.select("SELECT youtube_video_id FROM hololive_music_queue_items")).toEqual([{ youtube_video_id: official }]);
+    expect(client.listHololiveMusicRows({ youtubeVideoIds: [official] })[0].marker).toBe("favorite");
+    expect(client.select("SELECT notes,rating FROM tracked_entries JOIN hololive_music_videos USING(item_id) WHERE youtube_video_id=?", [official]))
+      .toEqual([{ notes: "Keep my rating", rating: 8 }]);
+    expect(client.select("SELECT DISTINCT release_date FROM hololive_music_release_dates WHERE youtube_video_id=? AND basis='youtube_release'", [official]))
+      .toEqual([{ release_date: "2026-12-23" }]);
+    expect(client.select("SELECT * FROM hololive_music_exclusions")).toEqual([]);
+  });
+
   it("repairs the broadcast and both live uploads, then replays direct replacements on an existing library", async () => {
     const show = "sWC_fPb5v0g", live = "DPSaDLItzF4", firstLive = "bb2TnCOWXrE", topic = "RCxElILN4ws";
     const input = only(bundle([{ id: show, song: "" }, { id: firstLive, song: "Rat A Tat" },

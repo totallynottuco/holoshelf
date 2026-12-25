@@ -1,4 +1,5 @@
 import { buildNormalizedHololiveMusicKey as key, hasHololiveBroadcastEditMarker } from "./classification";
+import { planTopicMirrors } from "./topicMirrors";
 import { hasCompatibleHolodexTopicDuplicateDuration, isHololiveOfficialAudioMirror, parsePublishedAt,
   type HololiveOfficialAudioMirrorCandidate } from "./cleanup";
 
@@ -125,5 +126,6 @@ export function planSongPresentations(rows: readonly SongUpload[]) {
       else if (!alternate.row.excluded) representatives.push(alternate);
     }
   }
-  return matches;
+  const retired = new Set(matches.map(match => match.removed.youtubeVideoId));
+  return matches.concat(planTopicMirrors(rows.filter(row => !retired.has(row.youtubeVideoId))));
 }

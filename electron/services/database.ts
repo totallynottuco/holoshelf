@@ -2208,7 +2208,12 @@ export class DatabaseService {
         duplicateRows: 0,
         error: null
       });
-      this.captureHololiveMusicReleaseDates(bundle.rows, bundle.detailCache);
+      // The verified cleanup may have already collapsed a distributor upload
+      // into its MV. Capture its release date before transferring the facts.
+      const removedTracks = matchedDuplicateRemovals
+        .filter(row => verifiedVideoIds.has(row.removedYoutubeVideoId) && bundle.detailCache[row.removedYoutubeVideoId]?.providedToYoutube)
+        .map(row => ({ youtubeVideoId: row.removedYoutubeVideoId, publishedAt: row.removedPublishedAt }));
+      this.captureHololiveMusicReleaseDates([...bundle.rows, ...removedTracks], bundle.detailCache);
       this.upsertHolodexDetailCache(matchedDetails);
       this.upsertHolodexDuplicateRemovals(matchedDuplicateRemovals, runId);
       this.upsertHolodexMusicRows(matchedRows, matchedDetails, channelContext, performers, runId);
@@ -2583,7 +2588,7 @@ export class DatabaseService {
     return this.releaseDateCache;
   }
 
-  private captureHololiveMusicReleaseDates(rows: HolodexCatalogRow[], details: Record<string, HolodexVideoDetail>): void {
+  private captureHololiveMusicReleaseDates(rows: Pick<HolodexCatalogRow, "youtubeVideoId" | "publishedAt">[], details: Record<string, HolodexVideoDetail>): void {
     const facts: MusicReleaseDateEvidence[] = [];
     for (const row of rows) {
       const date = row.publishedAt?.slice(0, 10);

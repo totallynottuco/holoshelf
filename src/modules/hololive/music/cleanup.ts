@@ -13,6 +13,8 @@ import {
   normalizeHololiveMusicText
 } from "./classification";
 import { isExcludedHolodexChannelId } from "./types";
+import { planTopicMirrors } from "./topicMirrors";
+import type { SongUpload } from "./presentations";
 
 const MIN_FULL_DURATION_SECONDS = 90;
 const LONG_FORM_COMPILATION_MIN_SECONDS = 600;
@@ -597,9 +599,12 @@ function findOfficialAudioMirrorRemovals(
 ): HolodexDuplicateRemoval[] {
   const candidates = rows.map((row) => {
     const detail = detailsById[row.youtubeVideoId];
-    const candidate: HololiveOfficialAudioMirrorCandidate = {
+    const candidate: SongUpload = {
       youtubeVideoId: row.youtubeVideoId,
       title: row.title,
+      publishedAt: row.publishedAt,
+      description: detail?.description,
+      originalChannelId: detail?.originalChannelId,
       songName: detail?.songNames[0],
       topicId: row.topicId,
       channelId: detail?.channelId || recordsById[row.youtubeVideoId]?.channelId || row.channelId,
@@ -634,6 +639,17 @@ function findOfficialAudioMirrorRemovals(
         keptPublishedAt: keptRow.publishedAt
       });
     }
+  }
+  // Resolve translations while the original-language audio is still present.
+  // A title-only pass may otherwise remove the one track that names the MV.
+  const retired = new Set(removals.map(removal => removal.removedYoutubeVideoId));
+  const uploads = candidates.map(entry => entry.candidate).filter(row => !retired.has(row.youtubeVideoId));
+  for (const { removed, kept, reason } of planTopicMirrors(uploads)) {
+    removals.push({
+      removedYoutubeVideoId: removed.youtubeVideoId, removedTitle: removed.title,
+      keptYoutubeVideoId: kept.youtubeVideoId, keptTitle: kept.title, reason,
+      songName: kept.songName || kept.title, removedPublishedAt: removed.publishedAt ?? "", keptPublishedAt: kept.publishedAt ?? ""
+    });
   }
   return removals;
 }

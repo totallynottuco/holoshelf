@@ -6,13 +6,15 @@ export function catalogPresentationMatches(database: Pick<DatabaseService, "sele
     youtubeVideoId: string; title: string; songName: string | null; topicId: string; channelId: string;
     channelName: string; originalChannelId: string | null; durationSeconds: number; publishedAt: string;
     songs: string | null; participants: string; owners: string; featured: string; excluded: number; description: string | null;
+    providedToYoutube: number;
   }>(`SELECT v.youtube_video_id AS youtubeVideoId, v.title, v.song_name AS songName, v.topic_id AS topicId,
             v.channel_id AS channelId, v.channel_name AS channelName, v.original_channel_id AS originalChannelId,
             v.duration_seconds AS durationSeconds, v.published_at AS publishedAt, d.song_names_json AS songs,
+            v.provided_to_youtube AS providedToYoutube,
             v.participant_idol_ids_json AS participants, v.owned_idol_ids_json AS owners, v.featured_idol_ids_json AS featured,
             d.description, EXISTS(SELECT 1 FROM hololive_music_exclusions e WHERE e.youtube_video_id=v.youtube_video_id) AS excluded
        FROM hololive_music_videos v LEFT JOIN hololive_music_detail_cache d USING (youtube_video_id)
-      WHERE COALESCE(v.source_kind, 'official')='official' AND COALESCE(v.official_catalog_active, 1)=1 AND v.provided_to_youtube=0`);
+      WHERE COALESCE(v.source_kind, 'official')='official' AND COALESCE(v.official_catalog_active, 1)=1`);
   const candidates: SongUpload[] = [];
   for (const row of rows) {
     if (verifiedIds && !verifiedIds.has(row.youtubeVideoId)) continue;
