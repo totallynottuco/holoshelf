@@ -67,7 +67,7 @@ function personalRecords(database: DatabaseService): unknown {
 describe("regional playback", () => {
   const now = Date.parse("2026-12-25T01:00:00Z");
   async function setup() {
-    const { database: db } = await createDatabase();
+    const { database: db, databasePath } = await createDatabase();
     addSong(db);
     addSong(db, alternateId, "Soon");
     const playlist = addPersonalReferences(db);
@@ -76,11 +76,95 @@ describe("regional playback", () => {
       ({youtubeVideoId, fetchedAt: "2026-12-24", viewCount: 1234, blockedCountries: ["US", "CA"]})));
     const api = new YouTubeVideoStatsService(db, {apiKey: "fixture"});
     const notify = vi.fn();
-    return {db, playlist, api, notify};
+    return {db, playlist, api, notify, cache: path.dirname(databasePath)};
   }
   const page = (status = "OK", id = sourceId, regions = ["US"]) => "var ytInitialPlayerResponse = " +
     JSON.stringify({ videoDetails: {videoId: id}, playabilityStatus: {status, playableInEmbed: true},
       microformat: {playerMicroformatRenderer: {availableCountries: regions}} }) + ";</script>";
+  const html = (body: string) => new Response(body, {headers: {"Content-Type":"text/html"}});
+  const minute = 60_000;
+  it("waits for local release, persists backoff across restarts and stops entirely after a keyless unlock", async () => {
+    const {db, api, notify, cache} = await setup();
+    const release = new Date(2026, 11, 25).getTime();
+    db.upsertHololiveMusicReleaseDates([{youtubeVideoId:sourceId, basis:"youtube_release",
+      releaseDate:"2026-12-25", sourceUrl:"https://youtu.be/" + sourceId}]);
+    const keyed = vi.spyOn(api, "checkAvailability");
+    const fetcher = vi.fn().mockResolvedValueOnce(html(page("UNPLAYABLE"))).mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(html(page()));
+    const start = () => {
+      const service = new RegionalPlayback(db, api, () => "US", notify, fetcher, cache);
+      service.wake();
+      return service;
+    };
+    vi.useFakeTimers({now: release - 4 * 60 * minute});
+    let service = start();
+    try {
+      await vi.advanceTimersByTimeAsync(4 * 60 * minute - 1);
+      expect(fetcher).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(db.listHololiveMusicLineup({}).map(v => v.youtubeVideoId)).toEqual([alternateId]);
+      service.stop();
+      service = start();
+      await vi.advanceTimersByTimeAsync(15 * minute - 1);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      service.stop();
+      service = start();
+      await vi.advanceTimersByTimeAsync(60 * minute - 1);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(db.listHololiveMusicLibrary({}).total).toBe(2);
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(10 * 24 * 60 * minute);
+      expect(fetcher).toHaveBeenCalledTimes(3);
+      expect(keyed).not.toHaveBeenCalled();
+    } finally { service.stop(); vi.useRealTimers(); }
+  });
+  it.each([false, true])("checks every queued release before retrying the newest, failing API key=%s", async badKey => {
+    const {db, api, notify} = await setup();
+    if (badKey) db.setSetting("sources.youtubeApiKey", "bad");
+    const keyed = vi.spyOn(api, "checkAvailability").mockRejectedValue(new Error("API unavailable"));
+    const ids = Array.from({length:10}, (_, i) => "region0000" + i);
+    for (const id of ids) addSong(db, id, id);
+    db.run("UPDATE hololive_music_videos SET source_kind='official',published_at='2026-12-24' WHERE youtube_video_id LIKE 'region%'");
+    db.upsertHololiveMusicVideoStats(ids.map(youtubeVideoId =>
+      ({youtubeVideoId, fetchedAt:"2026-12-24", viewCount:1234, blockedCountries:["US"]})));
+    const seen: string[] = [];
+    const fetcher = vi.fn(async (url: string | URL | Request) => {
+      const id = new URL(String(url)).searchParams.get("v")!;
+      seen.push(id);
+      return html(page("UNPLAYABLE", id));
+    });
+    vi.useFakeTimers({now});
+    const service = new RegionalPlayback(db, api, () => "US", notify, fetcher);
+    service.wake();
+    try {
+      await vi.advanceTimersByTimeAsync(14 * minute);
+      expect(seen.sort()).toEqual([sourceId,...ids].sort());
+      expect(keyed).toHaveBeenCalledTimes(badKey ? 1 : 0);
+      expect(notify).not.toHaveBeenCalled();
+    } finally { service.stop(); vi.useRealTimers(); }
+  });
+  it("skips old restrictions on startup and checks stale evidence independently after sleep", async () => {
+    const {db, api, notify} = await setup();
+    db.run("UPDATE hololive_music_videos SET published_at='2020-03-01'");
+    const fetcher = vi.fn().mockResolvedValueOnce(html(page()));
+    const service = new RegionalPlayback(db, api, () => "US", notify, fetcher);
+    vi.useFakeTimers({now});
+    service.wake();
+    try {
+      await vi.advanceTimersByTimeAsync(24 * 60 * minute);
+      expect(fetcher).not.toHaveBeenCalled();
+      vi.setSystemTime(now + 10 * 24 * 60 * minute);
+      service.wake();
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(db.listHololiveMusicLibrary({}).total).toBe(2);
+    } finally { service.stop(); vi.useRealTimers(); }
+  });
   it("retains the regional audience even for huge allow-lists and ignores ambiguous page responses", () => {
     expect(blockedCountries({contentDetails:{regionRestriction:{allowed:["ID","JP"]}}})).toContain("US");
     expect(blockedCountries({contentDetails:{regionRestriction:{blocked:["us"]}}})).toEqual(["US"]);
@@ -105,7 +189,9 @@ describe("regional playback", () => {
       await service.check(now + 60_000);
       expect(fetcher).toHaveBeenCalledTimes(1);
       expect(db.listHololiveMusicLibrary({}).total).toBe(1);
-      await service.check(now + 300_000);
+      await service.check(now + 5 * 60_000);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      await service.check(now + 15 * 60_000);
       expect(fetcher).toHaveBeenCalledTimes(2);
       expect(notify).toHaveBeenCalledTimes(1);
       expect(db.listHololiveMusicLibrary({}).total).toBe(2);

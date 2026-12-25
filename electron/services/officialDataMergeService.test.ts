@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseService } from "./database";
+import { RegionalPlayback } from "./regionalPlayback";
 import { mergeBundledOfficialData } from "./officialDataMergeService";
 import { normalizeVideoDetail } from "../../src/modules/hololive/music/cleanup";
 import type { HololiveCustomTalentPreview, HololiveMusicTopic } from "../../src/shared/contracts";
@@ -957,6 +958,40 @@ describe("mergeBundledOfficialData", () => {
         source_run_id: null
       }
     ]);
+  });
+
+  it("allows a keyless retry when a new catalog drops a country's restriction but keeps the official song", async () => {
+    const user = await createTempDatabase("holoshelf-cleared-region-");
+    const seedDirectory = await createSeedDirectory("2026-12-01");
+    const id = "legacyhold1", removed = "legacyhold2";
+    const songs = [id,removed].map(youtubeVideoId => ({youtubeVideoId, title:youtubeVideoId, songName:youtubeVideoId}));
+    const seed = new DatabaseService(path.join(seedDirectory,"holoshelf-template.sqlite"), undefined, {createBackups:false});
+    await seed.init();
+    seed.importHolodexMusicArtifacts(createBundle([songs[0]]));
+    seed.run(`INSERT INTO hololive_music_duplicate_removals (removed_youtube_video_id,removed_title,reason,updated_at)
+      VALUES(?,?,'catalog_entry_verified','2026-12-01')`, [id,id]);
+    seed.flush();
+    const db = user.database;
+    db.importHolodexMusicArtifacts(createBundle(songs));
+    db.upsertHololiveMusicVideoStats(songs.map(song => ({...song,viewCount:100,blockedCountries:["US"],fetchedAt:"2026-11-10"})));
+    for (const song of songs) db.deferHololiveMusicVideo({youtubeVideoId:song.youtubeVideoId,createBackup:false});
+    const merge = await mergeBundledOfficialData({database:db, isPackaged:true,
+      paths:{dataDirectory:user.dataDirectory, hololiveImageDirectory:user.hololiveImageDirectory,seedDirectory}});
+    expect(merge.status).toBe("merged");
+    expect(db.listHololiveMusicRows({youtubeVideoIds:[id,removed]})).toHaveLength(0);
+    const seen: string[] = [];
+    const service = new RegionalPlayback(db, {checkAvailability:async () => { throw Error("No key"); }}, () => "US", () => {}, async url => {
+      seen.push(new URL(String(url)).searchParams.get("v")!);
+      const data = {videoDetails:{videoId:id},playabilityStatus:{status:"OK",playableInEmbed:true},
+        microformat:{playerMicroformatRenderer:{availableCountries:["US"]}}};
+      return new Response("var ytInitialPlayerResponse = " + JSON.stringify(data) + ";</script>", {headers:{"content-type":"text/html"}});
+    });
+    service.wake();
+    try {
+      await service.check();
+      expect(seen).toEqual([id]);
+      expect(db.listHololiveMusicRows({youtubeVideoIds:[id,removed]}).map(row => row.youtubeVideoId)).toEqual([id]);
+    } finally { service.stop(); }
   });
 
   it("keeps a local availability hold when a global catalog includes the video until a local check restores it", async () => {

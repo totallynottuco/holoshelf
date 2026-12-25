@@ -386,7 +386,8 @@ async function createMainWindow(): Promise<void> {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("catalog:updated", {version});
   };
   const regionalPlayback = new RegionalPlayback(database, youtubeVideoStatsService, () => app.getLocaleCountryCode(),
-    () => notifyCatalog(database.getSettings()["hololive.officialDataVersion"] ?? ""));
+    () => notifyCatalog(database.getSettings()["hololive.officialDataVersion"] ?? ""),
+    fetch, path.join(paths.dataDirectory, "catalog-updates"));
   const catalogUpdateService = new CatalogUpdateService({
     database, paths, appVersion: app.getVersion(), log: writeAppLog,
     onApplied(version) {

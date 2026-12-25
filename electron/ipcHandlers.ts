@@ -612,7 +612,15 @@ export function installIpcHandlers(context: IpcContext): void {
     listener: (event: Electron.IpcMainInvokeEvent, payload: IpcChannelMap[C]["request"]) => Promise<IpcChannelMap[C]["response"]> | IpcChannelMap[C]["response"]
   ): void {
     ipcMain.handle(channel, (event, payload) => {
-      const work = async () => listener(event, payload);
+      const work = async () => {
+        try { return await listener(event, payload); }
+        finally {
+          if (channel === "hololive:undo:apply" || channel === "hololive:music:exclude" ||
+              /^hololive:(music|music-video-stats|data|official-data):(refresh|import-artifacts)$/.test(channel)) {
+            context.regionalPlayback?.wake();
+          }
+        }
+      };
       return context.catalogUpdateService && channel.startsWith("hololive:") && /refresh|import-artifacts/.test(channel)
         ? context.catalogUpdateService.withLocalRefresh(work) : work();
     });

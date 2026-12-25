@@ -614,6 +614,15 @@ export async function mergeBundledOfficialData(options: MergeOptions): Promise<O
           .filter(row => officialVideoIds.has(String(row.youtube_video_id)));
         options.database.run("DELETE FROM hololive_music_regions");
         upsertRows(options.database, "hololive_music_regions", restrictions, ["youtube_video_id"]);
+        // A legacy local hold still needs a positive check even when the
+        // worldwide restriction disappears. Only current verified IDs qualify.
+        options.database.run(`INSERT OR IGNORE INTO hololive_music_regions (youtube_video_id,blocked,checked_at)
+          SELECT v.youtube_video_id,'',? FROM hololive_music_videos v
+          JOIN hololive_music_duplicate_removals m ON m.removed_youtube_video_id=v.youtube_video_id
+          JOIN settings s ON s.key=? || v.youtube_video_id
+          WHERE m.reason='catalog_entry_verified' AND v.source_kind='official'
+            AND v.youtube_video_id IN (SELECT value FROM json_each(?))`,
+        [mergedAt, MUSIC_AVAILABILITY_DEFERRED_PREFIX, JSON.stringify([...officialVideoIds])]);
       }
       // A global catalog cannot override a failed local playback/region check.
       // Only a fresh local YouTube verification clears these retryable holds.
