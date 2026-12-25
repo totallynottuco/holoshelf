@@ -1,6 +1,6 @@
 {
   "name": "holoshelf",
-  "version": "1.2.7",
+  "version": "1.2.8",
   "description": "Windows-only personal Hololive catalog, music, talent, and bracket shelf.",
   "main": "dist-electron/electron/main.js",
   "scripts": {
@@ -110,7 +110,7 @@
       }
     ],
     "releaseInfo": {
-      "releaseNotes": "Filter the Player library by member, rating, originals or covers, and solo or group songs. Pick multiple members by portrait, name or generation. Play All and Shuffle use every match across pages and leave your queue intact. The member list follows Hololive Dreams group order and scrolls smoothly after a pause."
+      "releaseNotes": "Holoshelf now groups more duplicate uploads under the official video, including translated titles and featured-artist credits. Region-blocked songs stay hidden until YouTube confirms playback in your country. Scheduled premieres remain visible, and new releases can unlock without another catalog update or an API key. Retry times survive restarts."
     },
     "win": {
       "icon": "ico.ico",

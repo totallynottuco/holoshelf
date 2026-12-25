@@ -365,10 +365,13 @@ test("preset carousel scrolls while Save stays fixed and supports updating, copy
   });
   await lobby.getByRole("button", {name:"Cancel",exact:true}).click();
   await page.getByRole("link", {name:"Player",exact:true}).click();
+  // Let the lazy Player route mount so reopening Bracket reads the seeded presets.
+  await expect(page.getByRole("button", { name: "Library", exact: true })).toBeVisible();
   await page.getByRole("link", {name:"Bracket",exact:true}).click();
   await page.getByRole("button", {name:"Create",exact:true}).click();
   lobby = page.getByRole("dialog", {name:"Create bracket"});
   const save = lobby.getByRole("button", {name:"Save preset",exact:true}), track=lobby.locator(".preset-carousel-track");
+  await expect(lobby.getByRole("button", {name:"Next presets"})).toBeEnabled();
   const initialSaveBox=await save.boundingBox();
   expect((await lobby.locator(".bracket-preset-strip").boundingBox())!.height).toBeLessThanOrEqual(56);
   const firstCard = await lobby.getByRole("button", {name:"Preset 1",exact:true}).boundingBox();
