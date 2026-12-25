@@ -175,6 +175,9 @@ runIfTable("hololive_music_release_dates", `DELETE FROM hololive_music_release_d
   SELECT youtube_video_id FROM hololive_music_videos WHERE COALESCE(source_kind,'official')='official'
   UNION SELECT removed_youtube_video_id FROM hololive_music_duplicate_removals WHERE kept_youtube_video_id IN (SELECT youtube_video_id FROM hololive_music_videos WHERE COALESCE(source_kind,'official')='official')
 );`);
+runIfTable("hololive_music_regions", `DELETE FROM hololive_music_regions WHERE youtube_video_id NOT IN (
+  SELECT youtube_video_id FROM hololive_music_videos WHERE source_kind='official' AND official_catalog_active=1
+);`);
 runIfTable("settings", "DELETE FROM settings;");
 runIfTable(
   "settings",

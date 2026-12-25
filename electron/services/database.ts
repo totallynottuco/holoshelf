@@ -1426,6 +1426,12 @@ const MIGRATIONS = [
   ` },
   { version: 41, sql: `
     ALTER TABLE hololive_music_videos ADD COLUMN recording_key TEXT;
+  ` },
+  { version: 42, sql: `
+    CREATE TABLE hololive_music_regions (
+      youtube_video_id TEXT PRIMARY KEY REFERENCES hololive_music_videos(youtube_video_id) ON DELETE CASCADE,
+      blocked TEXT NOT NULL, checked_at TEXT NOT NULL
+    );
   ` }
 ];
 
@@ -1507,6 +1513,21 @@ interface HololiveCapturedPlacement {
 }
 
 export class DatabaseService {
+  // Display only. The release runner, duplicate repair and saved references
+  // must always see the worldwide catalog.
+  private playbackRegion = "";
+
+  setPlaybackRegion(region: string): void {
+    this.playbackRegion = /^[A-Z]{2}$/.test(region) ? region : "";
+  }
+
+  private get regionVisibleSql(): string {
+    if (!this.playbackRegion) return "1";
+    return `(v.source_kind='user' OR v.status IN ('live','upcoming') OR v.youtube_video_id NOT IN (
+      SELECT youtube_video_id FROM hololive_music_regions WHERE instr(blocked, ' ${this.playbackRegion} ')>0
+    ))`;
+  }
+
   private db: Database | null = null;
   private inTransaction = false;
   private initializing = false;
@@ -1539,7 +1560,7 @@ export class DatabaseService {
     this.db = bytes ? new SQL.Database(bytes) : new SQL.Database();
     this.releaseDateCache = null;
     this.db.run("PRAGMA foreign_keys = ON");
-    if (this.options.initializedDatabaseBytes && this.tableColumnNames("hololive_music_videos").has("recording_key")) {
+    if (this.options.initializedDatabaseBytes && this.tableColumnNames("hololive_music_regions").has("blocked")) {
       this.dirty = false;
       return;
     }
@@ -2387,6 +2408,7 @@ export class DatabaseService {
       "NOT EXISTS (SELECT 1 FROM hololive_music_exclusions e WHERE e.youtube_video_id = v.youtube_video_id)"
     );
     where.push("COALESCE(v.official_catalog_active, 1) = 1");
+    where.push(this.regionVisibleSql);
 
     const filterIdolIds = getHololiveExpandedTalentIds(filters.idolId);
     if (filterIdolIds.length > 0) {
@@ -3780,6 +3802,7 @@ export class DatabaseService {
         `SELECT COUNT(*)
          FROM hololive_music_videos v
          WHERE COALESCE(v.official_catalog_active, 1) = 1
+         AND ${this.regionVisibleSql}
          AND NOT EXISTS (
            SELECT 1 FROM hololive_music_exclusions e WHERE e.youtube_video_id = v.youtube_video_id
          )`
@@ -3912,13 +3935,14 @@ export class DatabaseService {
   }
 
   upsertHololiveMusicVideoStats(
-    stats: Array<{ youtubeVideoId: string; viewCount: number; fetchedAt: string }>
+    stats: Array<{ youtubeVideoId: string; viewCount: number; fetchedAt: string; blockedCountries?: string[] }>
   ): void {
     const normalizedStats = stats
       .map((stat) => ({
         youtubeVideoId: stat.youtubeVideoId.trim(),
         viewCount: Math.max(0, Math.trunc(Number(stat.viewCount))),
-        fetchedAt: stat.fetchedAt.trim()
+        fetchedAt: stat.fetchedAt.trim(),
+        blockedCountries: stat.blockedCountries
       }))
       .filter((stat) => stat.youtubeVideoId && Number.isFinite(stat.viewCount) && stat.fetchedAt);
 
@@ -3936,12 +3960,22 @@ export class DatabaseService {
              fetched_at = excluded.fetched_at`,
           [stat.youtubeVideoId, stat.viewCount, stat.fetchedAt]
         );
+        if (stat.blockedCountries?.length) {
+          this.run(`INSERT INTO hololive_music_regions (youtube_video_id, blocked, checked_at)
+            SELECT youtube_video_id, ?, ? FROM hololive_music_videos WHERE youtube_video_id=? AND source_kind='official'
+            ON CONFLICT(youtube_video_id) DO UPDATE SET blocked=excluded.blocked, checked_at=excluded.checked_at
+            WHERE excluded.checked_at >= hololive_music_regions.checked_at`,
+          [" " + stat.blockedCountries.join(" ") + " ", stat.fetchedAt, stat.youtubeVideoId]);
+        } else if (stat.blockedCountries) {
+          this.run("DELETE FROM hololive_music_regions WHERE youtube_video_id=? AND checked_at<=?", [stat.youtubeVideoId, stat.fetchedAt]);
+        }
       }
     });
   }
 
   private musicLibraryQuery(filters: HololiveMusicLibraryRequest) {
     const where: string[] = [
+      this.regionVisibleSql,
       "NOT EXISTS (SELECT 1 FROM hololive_music_exclusions e WHERE e.youtube_video_id = v.youtube_video_id)",
       "COALESCE(v.official_catalog_active, 1) = 1"
     ];
@@ -4953,6 +4987,7 @@ export class DatabaseService {
        LEFT JOIN hololive_music_marker_keys vm ON vm.marker_key = 'video:' || v.youtube_video_id
        WHERE COALESCE(cm.marker, vm.marker) = 'favorite'
          AND COALESCE(v.official_catalog_active, 1) = 1
+         AND ${this.regionVisibleSql}
          AND NOT EXISTS (
            SELECT 1 FROM hololive_music_exclusions e WHERE e.youtube_video_id = v.youtube_video_id
          )

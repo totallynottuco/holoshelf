@@ -608,6 +608,13 @@ export async function mergeBundledOfficialData(options: MergeOptions): Promise<O
         statsRows: upsertOfficialStats(options.database, statsRows),
         imageCacheRows: upsertRows(options.database, "hololive_image_cache", imageCacheRows, ["idol_id", "kind"])
       };
+      if (seedTableExists(seedDatabase, "hololive_music_regions")) {
+        // The absence of an ID in a complete snapshot means unrestricted.
+        const restrictions = selectSeedRows(seedDatabase, "SELECT youtube_video_id,blocked,checked_at FROM hololive_music_regions")
+          .filter(row => officialVideoIds.has(String(row.youtube_video_id)));
+        options.database.run("DELETE FROM hololive_music_regions");
+        upsertRows(options.database, "hololive_music_regions", restrictions, ["youtube_video_id"]);
+      }
       // A global catalog cannot override a failed local playback/region check.
       // Only a fresh local YouTube verification clears these retryable holds.
       options.database.run(`UPDATE hololive_music_videos SET official_catalog_active = 0

@@ -55,6 +55,7 @@ export interface YouTubeVerifiedVideoStats {
   durationSeconds: number | null;
   title: string | null;
   status: "past" | "live" | "upcoming";
+  blockedCountries?: string[];
 }
 
 export interface YouTubeVideoAvailabilityCheckResult {
@@ -86,6 +87,16 @@ const ISO_COUNTRY_CODES = new Set((
 export interface YouTubeVideoAvailability {
   state: "ready" | "deferred" | "unavailable";
   reason: string | null;
+}
+
+// Store the complement of allow-lists. Most distributor uploads allow all
+// countries, so those tracks cost no extra rows in the catalog.
+export function blockedCountries(item: YouTubeVideosApiItem): string[] {
+  const restriction = item.contentDetails?.regionRestriction;
+  if (!restriction) return [];
+  const codes = (values?: string[]) => new Set(values?.map(value => value.trim().toUpperCase()));
+  const allowed = codes(restriction.allowed), blocked = codes(restriction.blocked);
+  return [...ISO_COUNTRY_CODES].filter(code => blocked.has(code) || (restriction.allowed !== undefined && !allowed.has(code)));
 }
 
 export class YouTubeVideoNotReadyError extends Error {
@@ -529,13 +540,14 @@ export class YouTubeVideoStatsService {
           fetchedAt,
           youtubeChannelId: item.snippet?.channelId?.trim() || null,
           youtubeChannelName: item.snippet?.channelTitle?.trim() || null,
+          blockedCountries: blockedCountries(item),
           durationSeconds: parseIso8601DurationSeconds(item.contentDetails?.duration),
           title: item.snippet?.title?.trim() || null,
           status: item.snippet?.liveBroadcastContent?.trim().toLowerCase() === "live" ? "live" as const
             : item.snippet?.liveBroadcastContent?.trim().toLowerCase() === "upcoming" ? "upcoming" as const : "past" as const
         };
       })
-      .filter((item): item is YouTubeVideoStatsBatchResult["stats"][number] => Boolean(item));
+      .filter(item => item !== null);
 
     for (const videoId of youtubeVideoIds) {
       if (!returnedIds.has(videoId)) {
